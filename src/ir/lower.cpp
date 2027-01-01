@@ -121,9 +121,9 @@ bool lower_fused(NodeBuilder& b, const detail::FusedKernel& k)
 // Whether the statements of the representation can read and write forms of `space`.
 bool on_grid(const Program& p, const SpacePtr& space)
 {
-    if (!space || space->is_boundary() || !is_stag(space->dm())) return false;
+    if (!space || !is_stag(grid_of(*space))) return false;
     PetscInt dim;
-    DECLIB_PETSC(DMGetDimension(space->dm(), &dim));
+    DECLIB_PETSC(DMGetDimension(grid_of(*space), &dim));
     return dim == p.dimension();
 }
 
@@ -325,7 +325,7 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
             const int k = g.arg_of[i];
             if (k < 0 || k >= b.inputs()) return refuse("argument " + std::to_string(k) + " is not an input");
             const Field& in = b.field(b.input(k));
-            if (!in.space || !in.space->same_type_as(*n.space) || in.dm != n.space->dm())
+            if (!in.space || !in.space->same_type_as(*n.space) || in.dm != grid_of(*n.space))
                 return refuse("argument " + std::to_string(k) + " does not match its input");
             field_of[i] = b.input(k);
             continue;
@@ -337,7 +337,7 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
             // A coefficient field holds the owned values only, not the natural data or the exterior values. A form
             // that G reads by reference can get them later, where the grid has walls.
             const bool varies = !n.owned && !is_periodic(n.space->dm());
-            if (varies || n.form->has_boundary_values() || n.form->has_exterior_values())
+            if (varies || n.space->is_boundary() || n.form->has_boundary_values() || n.form->has_exterior_values())
                 field_of[i] = p.add_held_form(n.owned ? n.owned : std::shared_ptr<const Form>(n.owned, n.form), what,
                                               !varies);
             else
@@ -469,6 +469,19 @@ bool lower_diagonal(NodeBuilder& b, Vec diagonal, const std::string& what)
     return true;
 }
 
+bool lower_boundary_diagonal(NodeBuilder& b, const SpacePtr& space, Vec diagonal, const std::string& what)
+{
+    if (b.inputs() != 1 || !diagonal) return false;
+    Program& p = b.program();
+    auto held = std::make_shared<Form>(space);
+    DECLIB_PETSC(VecCopy(diagonal, held->global_vec()));
+    const int d = p.add_held_form(std::move(held), what);
+    for_each_value(b, [&](unsigned axes, int comp) {
+        b.assign(axes, comp, p.multiply(p.read(d, axes, comp), p.read(b.input(0), axes, comp)));
+    });
+    return true;
+}
+
 bool lower_zero(NodeBuilder& b)
 {
     const Field& out = b.field(b.output());
@@ -495,6 +508,7 @@ namespace {
 // Whether the natural boundary data of field f may be nonzero.
 bool may_have_natural_data(const Field& f)
 {
+    if (on_boundary(f)) return false;
     switch (f.role) {
     case Role::Argument: return true;
     case Role::Parameter: return !f.fixed || !f.form || f.form->has_boundary_values();

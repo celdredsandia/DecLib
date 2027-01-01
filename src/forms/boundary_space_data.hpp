@@ -2,6 +2,7 @@
 // the maps between domain forms and boundary forms.
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include <petscdm.h>
@@ -31,6 +32,11 @@ struct BoundaryFormSpace::Data {
     // |sigma| and |sigma'| = sum_F |sigma'_F| per cell, |sigma'_F| per pair.
     std::vector<Real> primal_measure, dual_measure, piece_measure;
 
+    // The space of forms on the domain whose primal cells the values sit on, and the places of the values in its
+    // global vector (found on first use): forms/boundary_grid.hpp.
+    SpacePtr grid;
+    mutable std::shared_ptr<const void> grid_entries;
+
     DM dm = nullptr;
     Vec primal_vec = nullptr, dual_vec = nullptr;
 
@@ -52,6 +58,8 @@ void extend_into(const Form& y, Form& x);
 // Global indices, in the domain space, of the cells behind each value of a
 // primal-hosted boundary space.
 [[nodiscard]] std::vector<PetscInt> trace_columns(const BoundaryFormSpace::Data& d);
+// Those of the primal cell of each value, in a grid `dm` that has values on these cells.
+[[nodiscard]] std::vector<PetscInt> value_columns(const BoundaryFormSpace::Data& d, DM dm);
 
 // The transpose of writing natural boundary data on a dual-hosted form x
 // (Form::set_boundary_values(g) on the faces, then the cells where walls

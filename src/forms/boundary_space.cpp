@@ -89,6 +89,7 @@ BoundaryFormSpace::BoundaryFormSpace(std::shared_ptr<const DiscreteManifold> man
     d.primal = cells().complex == Complex::Primal;
     d.kc = d.primal ? k : d.n - 1 - k;
     d.r = this->type().bundle.rank();
+    d.grid = d.primal ? d.domain : M.space(d.kc, opposite(this->type().orientation), this->type().bundle);
     d.pairs = sd::boundary_pairs(d.domain->dm(), d.n, d.kc);
 
     // One value cell per primal boundary cell, in order of first appearance.
@@ -271,9 +272,10 @@ void extend_into(const Form& y, Form& x)
     DECLIB_PETSC(DMRestoreLocalVector(xdm, &loc));
 }
 
-std::vector<PetscInt> trace_columns(const BoundaryFormSpace::Data& d)
+std::vector<PetscInt> trace_columns(const BoundaryFormSpace::Data& d) { return value_columns(d, d.domain->dm()); }
+
+std::vector<PetscInt> value_columns(const BoundaryFormSpace::Data& d, DM xdm)
 {
-    DM xdm = d.domain->dm();
     const auto l = sd::local_layout(xdm);
     const auto s = sd::slots_of(xdm, d.n);
     std::vector<PetscInt> cols;

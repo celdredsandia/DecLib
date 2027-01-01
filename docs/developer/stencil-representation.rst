@@ -216,9 +216,8 @@ What is lowered
   Q runs as two nodes, the edge values and the flux with those edge values
   (`Operators run by their statements`_). The closure nodes of
   :cpp:class:`declib::TriskWallClosure` and
-  :cpp:class:`declib::TriskOpenBoundary` stay opaque (each wall site writes the data
-  of one outside cell from a few reads; lowered they would be statements
-  on the outside cells).
+  :cpp:class:`declib::TriskOpenBoundary` are statements on the outside cells
+  (`Forms on the boundary`_).
 - :cpp:class:`declib::DensityWeightedVelocity`: with the face density of
   order 2 :math:`F\,(i_E 1) / (i_E \rho)`, the statements of the centered
   interior product and :math:`i_E 1` as a coefficient; with order 4
@@ -256,8 +255,13 @@ What is lowered
   the coefficients and the numbers of a :cpp:class:`declib::GlobalSpace`,
   with the scalar arithmetic on them, see `Scalings by reductions`_.
 
-Everything else is opaque, and so is every node whose value is on a boundary
-space or a global space.
+- The operators on boundary spaces: :cpp:class:`declib::Trace`, d, the
+  diagonal star and :cpp:class:`declib::BoundaryMean`, sums and value-wise
+  maps of forms on the boundary, and the nodes that move natural data
+  between a form and its boundary space, see `Forms on the boundary`_.
+
+Everything else is opaque, and so is every node whose value is on a global
+space.
 
 Tables
 ------
@@ -664,10 +668,12 @@ covector it reads, which must be in the domain::
 
 A field whose step writes such statements reads its data beyond the walls
 (``outside the domain: data``), and so cannot be inlined into the steps that
-read it: a group of kernels ends there. Every rank writes every copy of an
-outside cell in its ghosted box with its full sum (the gather form needs no
-fold across ranks, unlike the node-by-node scatter), and the output form is
-marked as carrying data. That holds while each term reaches its forward
+read it: a group of kernels ends there. A rank writes the outside cells
+next to its own cells (``ir::outside_box``) with their full sums (the
+gather form needs no fold across ranks, unlike the node-by-node scatter),
+the copies on other ranks and periodic images then get these values
+(``stag::detail::share_outside()``, which communicates the cells outside
+the domain only), and the output form is marked as carrying data. That holds while each term reaches its forward
 point along one axis: beyond a wall along that axis the point is in the
 domain only if the cell's other coordinates are, so the reads stay in the
 ghost layers. The wall columns of a tensor-product basis (the MGD stars)
@@ -714,9 +720,7 @@ the extended boundary cells, as the faces of a boundary form rather than
 as gathered sums. Their outside statements carry two guards, one along
 the axes where the cell lies in the domain and one along the normal axis,
 one cell inward. The output field records how its data part ends
-(``ir::DataWrite``): with faces, each rank writes only the outside cells
-whose coordinates along the other axes it owns (``ir::outside_box``),
-then the ghost copies and corners are completed as
+(``ir::DataWrite``): with faces, the ghost copies and corners are completed as
 ``Form::set_boundary_values()`` does; when the operator writes data only
 if an argument carries some (the cup of a twisted form with natural data)
 and none does, the data part is cleared, as in the kernel.
@@ -724,14 +728,15 @@ and none does, the data part is cleared, as in the kernel.
 In generated kernels (kernel interface version 6 and later) the output of a step
 with outside statements also carries the ghosted local vector of the form
 (``DeclibOut::data`` with its ghosted box). The outside statements loop
-over their box (the ghosted box in gather form), skip the cells in the
+over their box (the ghosted box where the copies are summed), skip the cells in the
 domain (on host backends row by row, so that only the ends of a row
 inside the domain along the other axes are visited), and evaluate with
 every read clamped to the ghosted box and both walls checked in the
 guards. A step whose data live on the first layer beyond the walls alone
-says so (``DataWrite::layers``), and one whose reads fit only from the
-rank's own cells writes the copies next to those cells only
-(``DataWrite::owned``; the others get the value of their owner).
+says so (``DataWrite::layers``), and one that sums the copies of its cells
+but whose reads fit only from the rank's own cells writes the copies next
+to those cells only (``DataWrite::owned``; the others get the value of
+their owner).
 
 Chains of kernels
 -----------------
@@ -831,11 +836,53 @@ data nodes lower this way: ``with_exterior_values``,
 derived), ``impose_inflow`` (a select on the inflow cells between the
 value and its exterior values) and its Jacobian, the linear pieces of their
 derivatives and their transposes
-(``LinearOperator::lower_transpose()``). Still node by node:
-``with_boundary_values`` whose data are an argument or a parameter and
-``boundary_values`` (forms of the boundary space, off the grid), the transposes of natural data with
-corners derived from the faces, and the SAT forcing of
+(``LinearOperator::lower_transpose()``). Still node by node: the transposes
+of natural data with corners derived from the faces, and the SAT forcing of
 :cpp:class:`declib::SkewLieDerivative`.
+
+Forms on the boundary
+---------------------
+
+A form of a boundary space stores the values on the boundary cells and
+nothing else. In the representation its field lies on the primal cells of
+the domain of the same dimension, with the value of a boundary cell at the
+cell itself and zero away from the walls (``ir::on_boundary()``,
+``ir::grid_of()``; ``src/forms/boundary_grid.hpp``). The kernels and the
+host evaluator read a form through ``detail::spread_boundary()`` into
+such a field, once per state of the form, and store one with
+``detail::gather_boundary()``. So the operators on the boundary are
+ordinary statements and fuse with those of the domain:
+
+- the trace is a copy, d on the boundary the rows of d on the domain between
+  cells in the walls, the diagonal star a coefficient, the mean one
+  reduction per component of the boundary;
+- every statement of such a value is under selects on tables that are one at
+  the walls (``Program::at_walls()``, which ``NodeBuilder::assign()`` adds):
+  a value-wise map such as a quotient would not be zero, or finite, away
+  from the walls;
+- it has no data part and no exterior values: the builder drops the
+  statements that would write one.
+
+Natural data meet these fields one cell apart. The dual cell that stores the
+data of a piece of the boundary lies outside the domain across a wall
+normal to axis :math:`a`; the boundary cell is next to it, at offset
+:math:`+1` from the low wall and :math:`0` from the high one.
+``with_boundary_values`` writes the outside cells from those reads, and
+``boundary_values`` of a dual-hosted form sums the pieces of each boundary cell
+(one per wall it lies in) under guards that the read is outside.
+
+The closures of :cpp:class:`declib::TriskWallClosure` and
+:cpp:class:`declib::TriskOpenBoundary` write the data of listed sites, each a
+polynomial of values near it (``src/operators/data_sites.cpp``). Their
+statements hold on every cell outside the domain: the union, over the sites of all
+ranks, of the products of reads by their offsets from the site, with the coefficients of
+each product as a form's data part (zero at the sites without it). A
+closure with a choice of branch is a select on the sum that picks it.
+
+Three things stay outside. The matrices of operators to or from a boundary
+space are assembled from the operators' own rows, boundary stars with
+several entries per row multiply by their matrix, and the derivative of a
+closure on its own (not in a graph) walks its sites.
 
 Writing a lowering
 ------------------

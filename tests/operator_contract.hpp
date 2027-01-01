@@ -214,8 +214,8 @@ inline const char* reason_without_kernel(const std::string& name)
     };
     static const Known known[] = {
         {"_inv|_cross|inverse\\(", "a solve"},
-        {"_boundary\\d|^tr\\d|boundary mean", "forms on the boundary have no grid to write statements on"},
-        {"Trisk(WallClosure|OpenBoundary)", "a list of boundary sites"},
+        {"star_boundary\\d_", "a boundary star with a matrix of several entries per row"},
+        {"d\\d+ Trisk(WallClosure|OpenBoundary)", "the derivative of a list of boundary sites alone (graphs differentiate its statements)"},
         {"_mf", "the opt-in matrix-free Galerkin mass matrix"},
         {"velocity_gradient", "a matrix with rows of hundreds of weights, on curved grids in 3D with walls"},
     };

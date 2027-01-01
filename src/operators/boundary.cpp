@@ -11,6 +11,7 @@
 #include "declib/operators/pairing.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "ir/builder.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "stag/boundary_star.hpp"
 #include "stag/collocation.hpp"
@@ -196,6 +197,12 @@ Mat BoundaryHodgeStar::assemble(MatType type) const
                         " is the inverse of a sparse boundary star (a dense matrix) and cannot be assembled");
     if (mass_) return detail::boundary_mass(*domain_, options_, type);
     return detail::diagonal_matrix(*range_, diagonal_, type);
+}
+
+bool BoundaryHodgeStar::lower(ir::NodeBuilder& b) const
+{
+    if (inverse_ || mass_) return b.refuse("a boundary star with a matrix of several entries per row");
+    return ir::lower_boundary_diagonal(b, domain_, diagonal_, "|sigma'| / |sigma| of the boundary cells");
 }
 
 std::string BoundaryHodgeStar::name() const

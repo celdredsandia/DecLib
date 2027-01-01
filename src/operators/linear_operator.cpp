@@ -787,7 +787,7 @@ public:
                 return true;
             }
         }
-        DM dm = range()->is_boundary() ? nullptr : range()->dm();
+        DM dm = ir::grid_of(*range());
         if (!ir::is_stag(dm)) return false;
         // Periodic grids have no data beside the domain.
         if (!ir::is_periodic(dm) && (A_->writes_boundary_data() || A_->writes_exterior_values() ||
