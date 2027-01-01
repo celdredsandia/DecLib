@@ -832,7 +832,8 @@ cores, so entries running side by side would share them.
    that are polynomials of degree :math:`p` (map, Jacobian, measures); the
    grid Jacobian is the Jacobian on analytic maps, exact for the cubic maps
    of the degree-3 interpolant, and converges above order 4.5 at the
-   vertices of degree-1 interpolants (periodic and with walls);
+   vertices of degree-1 interpolants (periodic and with walls), and keeps
+   the orientation at the walls of meshes with irregular vertices;
    :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;
    barycentric dual cells equal the rectilinear ones on the identity and tile
    a curved periodic grid; a closed annulus (zero shift across the seam) has
@@ -1035,10 +1036,12 @@ cores, so entries running side by side would share them.
    WENO5, the JS, Z and Z+ weights at orders 3–7, WENO-CU6, TENO 5, 6 and 8
    with sharp and smooth cutoffs, WENO-AO, CWENO-Z, the tanh and algebraic
    switches, a two-component fiber; the MC, Koren and Superbee limiters,
-   MP5, PPM, WENO-Z5 with the MP clip and with THINC-BVD, MC with BVD and
-   a tanh switch; the positivity bound with WENO5, MC and a tanh switch at
+   MP5 (with a tanh switch too), PPM, WENO-Z5 with the MP clip and with
+   THINC-BVD, MC with BVD and
+   a tanh switch; the positivity bound with WENO5, MC, MP5 and a tanh switch at
    velocity orders 2 and 4) on periodic grids in 1D–3D, every
-   degree and orientation, with no opaque step. Mixing ratios: WENO5, MC,
+   degree and orientation, with no opaque step; MP5 and its tangent on random
+   densities and densities with ties, periodic and between walls. Mixing ratios: WENO5, MC,
    WENO-Z5 with a tanh switch and upwind, every ``RatioBounds``, with and
    without the positivity bound, at velocity orders 2 and 4, a carrier with
    a few empty cells, in 1D–3D with no opaque step; the volume form as the
