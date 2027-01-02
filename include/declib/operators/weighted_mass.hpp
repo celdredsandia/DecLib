@@ -40,9 +40,9 @@ namespace declib {
  * The squares of each scheme:
  * - HodgeScheme::Diagonal: the cells, shared equally by their vertices;
  * - HodgeScheme::Galerkin (every order): the quadrature points, with the
- *   multilinear hats of the vertices of their cell. Applied without
- *   assembling a matrix, by the kernel of HodgeOptions::matrix_free, which
- *   needs a topology stencil width of the order plus one;
+ *   multilinear hats of the vertices of their cell. Applied by this
+ *   quadrature, without assembling a matrix, which needs a topology stencil
+ *   width of the order plus one;
  * - HodgeScheme::Collocation: the staggered points. Where the metric couples
  *   the components, MetricStencil::Split and MetricStencil::Collocated
  *   have the factors of the metric at each point; MetricStencil::Averaged

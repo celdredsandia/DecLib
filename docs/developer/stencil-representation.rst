@@ -143,9 +143,8 @@ What is lowered
   forward, from either complex: the rows of the assembled matrix
   (`Matrix rows`_), the weights that vary from cell to cell (the metric)
   as coefficient fields, the columns of the MGD bases beyond a wall read
-  as natural data (`Regions at walls`_). The matrix-free MGD star lowers
-  the same rows (assembled once for its lowering). So does the cross
-  pairing of the MGD bases (:cpp:class:`declib::CrossPairing`).
+  as natural data (`Regions at walls`_). The cross pairing of the MGD
+  bases (:cpp:class:`declib::CrossPairing`) lowers its rows the same way.
 - The collocation :cpp:class:`declib::HodgeStar` (the Mass star and the
   cross-paired star, the metric on either side) and its cross pairing are
   not one step but `Chains of kernels`_.

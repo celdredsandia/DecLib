@@ -46,9 +46,9 @@ test keeps exact:
 | Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | none left (14) | statements | D |
 | Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | none left (17) | statements | D |
 | TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | none left (25) | statements | D |
-| Natural data of the Galerkin star and of its transpose | `src/stag/galerkin.cpp` | 4 | host | E |
-| Matrix-free Galerkin mass matrix (opt-in) | `src/stag/galerkin.cpp`, `src/operators/hodge_star.cpp` | 6 | Kokkos | E |
-| Collocation star in 3D between walls | `src/stag/collocation.cpp` | 14 | products of matrices; the generated chain is 1.2 to 2.6 times slower | E |
+| Natural data of the Galerkin star and of its transpose | `src/stag/galerkin.cpp` | none left (4) | a matrix; in graphs statements | E |
+| Matrix-free Galerkin mass matrix (opt-in) | `src/stag/galerkin.cpp`, `src/operators/hodge_star.cpp` | none left (6) | removed: slower than the matrix | E |
+| Collocation star in 3D between walls | `src/stag/collocation.cpp` | none left (14) | products of matrices on hosts, the generated chain on devices | E |
 
 Two more run through the generated kernels but on the host only, or cannot be
 written by a user:
@@ -68,8 +68,7 @@ GEMINA-DEC has no hand-written loop in its models. It has:
 | Cell widths of mapped grids, values that depend on one axis | `src/discrete/dec_context.cpp` (3), `form_values.cpp` (1) | none yet |
 
 The hand-written loops of both libraries over a whole grid are therefore the
-block stencils at walls, the opt-in Galerkin mass matrix and GEMINA-DEC's
-set-up and statistics. Everything else on the lists touches boundary entries,
+block stencils at walls and GEMINA-DEC's set-up and statistics. Everything else on the lists touches boundary entries,
 or is a matter of where a function's code lives.
 
 ## B. Point functions in generated code
@@ -244,21 +243,52 @@ node-by-node step but the solves.
 
 ## E. Hodge stars
 
-- **Natural data of the Galerkin star** (4 lines): rows of a matrix between
-  boundary and interior. `MatrixStencil` writes wall columns already; the
-  transposed rows are the ones missing.
-- **Matrix-free Galerkin mass matrix** (6 lines, opt-in): a sum over
-  quadrature points or tensor factors. The default star runs generated rows,
-  whose weights on mapped grids are loaded per point. Measure once
-  against the generated rows on 64³; if the opt-in is not faster, remove it,
-  else write it as a chain of three one-dimensional steps, as the collocation
-  star has.
-- **Collocation star in 3D between walls**: the chain of kernels is 1.2 to 2.6
-  times slower than the matrices there. The time goes to the wall rows of the
-  Chebyshev sweeps, which run outside the interior box. The loops by wall
-  class (pull request #250) give each such row loop constants. Measure first:
-  that alone may close the gap. Then the 14 lines go, and `-declib_chains`
-  with them.
+- **Natural data of the Galerkin star** (4 lines, done): the wall columns are a
+  sparse matrix from the boundary cells to the rows, applied with its
+  transpose like the star's own matrix, on the device too. The cross pairings
+  and the collocation mass star use the same one. In graphs these columns are
+  reads of the statements (`MatrixStencil`), and their transposes come from
+  there. (The plan was to write transposed statements for the star on its own
+  as well: they would have needed the ghost layers of the widest row, which
+  the matrix does not.)
+- **Matrix-free Galerkin mass matrix** (6 lines, opt-in, removed): a sum over
+  quadrature points or tensor factors, against the assembled matrix and the
+  generated rows on 64³ between walls, one thread, ms per application
+  (2026-12-29, a busy machine):
+  Its loop stays for `WeightedMass` (6 lines with its operator), where the
+  weight changes with every application, so that there is no matrix to keep.
+
+  | Star | Matrix-free | Generated rows | Matrix |
+  |---|---|---|---|
+  | order 2, 1-forms, rectilinear | 152 | 17 to 22 | 12 |
+  | order 2, 1-forms, mapped | 995 | 73 to 76 | 53 |
+  | order 4, 3-forms, rectilinear | 288 | 35 to 37 | 56 |
+
+  It was 8 to 14 times slower than the generated rows, so it is gone, with
+  `HodgeOptions::matrix_free`. What it had for it: it builds several times
+  faster at orders 4 and 6 and holds less memory. A star whose geometry
+  changes every step would want that back, as a chain of one-dimensional
+  steps.
+- **Collocation star in 3D between walls** (14 lines, done): measured again with
+  the loops by wall class, straight primal 1-forms, order 4, one thread, ms
+  per application (2026-12-29, a busy machine):
+
+  | Star | Matrices | Chain | Ratio |
+  |---|---|---|---|
+  | cross-paired, mapped, 32³ | 36 | 99 to 108 | 2.6 to 2.9 |
+  | cross-paired, rectilinear, 64³ | 389 | 740 | 1.9 |
+  | mass, mapped, 64³ | 116 | 266 | 2.3 |
+
+  The loops by wall class do not close the gap. On 32³ the chain runs 52
+  kernels of about 1 ms: 35 ms go to the interior boxes, 45 to the rows next
+  to walls (their weights change from row to row and most are zero; the
+  vectorized form is no faster), 20 to the values at the wall points; the
+  kernel of the metric alone takes 30, as it sums over a square of points with
+  9 x 9 weights near walls. A chain that interpolates axis by axis, with loops
+  of their own for the faces, might reach about 1.3 times the matrices. So the
+  matrices stay the choice on hosts in 3D between walls (`-declib_chains
+  auto`), and the 14 lines, copies with signs between the points and the
+  form, are matrices as well.
 
 ## F. GEMINA-DEC's own loops
 

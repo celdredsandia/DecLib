@@ -1,6 +1,7 @@
 // Internal: the Galerkin Hodge star (Whitney and MGD mass matrices) on structured grids.
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include <petscdmstag.h>
@@ -23,16 +24,21 @@ enum class GalerkinProxy { None, OneForm, Flux };
 // Throws TypeError when the tensor's reading does not apply to that star.
 GalerkinProxy material_proxy(int degree, bool straight, int n, const Material* material);
 
+class BoundaryMatrix;
+
 // The columns of a dual-sourced Galerkin star that read natural boundary
 // data: y[rows[e]] += vals[e] * x_local[cols[e]], with `rows` global
 // indices of the range and `cols` indices into the ghosted local vector of
 // the domain (the extended boundary cells, which hold the data). Each rank
 // holds the entries of the boundary cells in its own ghost layers, whatever
-// rank owns the row. `any` is true when some rank holds entries.
+// rank owns the row. `any` is true when some rank holds entries. `matrix`
+// holds the same entries once they have been applied; do not change them
+// afterwards.
 struct GalerkinBoundary {
     std::vector<PetscInt> rows, cols;
     std::vector<PetscScalar> vals;
     bool any = false;
+    mutable std::shared_ptr<const BoundaryMatrix> matrix;
 };
 
 // y += the boundary part of `b` applied to the ghosted local vector
@@ -50,8 +56,8 @@ void apply_galerkin_boundary_transpose(const GalerkinBoundary& b, Vec y, Vec xlo
 // c of the axis's cell list and function kind (0 nodal, 1 edge): basis
 // values at the cell's points, unwrapped storage index (the element index
 // in the ghosted local vector), coordinate of the row in this rank's owned
-// box (-1 when the function is not an owned dof row; assembly only) and
-// whether the function is a dof (not natural data at a wall).
+// box (-1 when the function is not an owned dof row) and whether the
+// function is a dof (not natural data at a wall).
 struct SfAxis {
     int pmax = 1, p1 = 1;
     Kokkos::View<int*, MemSpace> npt;  // [c]
@@ -59,22 +65,23 @@ struct SfAxis {
     Kokkos::View<int*, MemSpace> raw;  // [(c * 2 + kind) * p1 + l]
     Kokkos::View<int*, MemSpace> rowc; // [(c * 2 + kind) * p1 + l]
     Kokkos::View<int*, MemSpace> dof;  // [(c * 2 + kind) * p1 + l]
-    // Primal cells of the matrix-free kernel only: the two linear hats of
+    // Primal cells of GalerkinMassKernel only: the two linear hats of
     // the cell's end vertices at its points, and their storage indices.
     Kokkos::View<Real*, MemSpace> hat; // [(c * pmax + pt) * 2 + e]
     Kokkos::View<int*, MemSpace> end;  // [c * 2 + e]
 };
 
-// The matrix-free Galerkin mass matrix of galerkin_star() (the dof part):
-// the basis tables of the cells this rank owns (each source cell on one
-// rank), the metric and material factors K_AB at their quadrature points,
-// and a colouring of the cells so that cells of one colour write disjoint
-// entries of the local vector. Built by galerkin_star() with a non-null
-// `kernel` argument.
+// The Galerkin mass matrix of galerkin_star() with a weight (WeightedMass),
+// applied by its quadrature, as the weight changes with every application:
+// the basis tables of the primal cells this rank owns (each on one rank),
+// the metric and material factors K_AB at their quadrature points, and a
+// colouring of the cells so that cells of one colour write disjoint entries
+// of the local vector. Built by galerkin_star() with a non-null `kernel`.
+// The weight is a 0-form; `vl` and `vslot` are the local layout and the slot
+// of the 0-forms on the primal vertices.
 struct GalerkinMassKernel {
     int n = 1, p = 1, ns = 1, npair = 1, ncomp = 1;
     unsigned strata[3] = {0, 0, 0}; // source strata
-    Real sign[3] = {1, 1, 1};       // row signs (1 without row signs)
     int pair[3][3] = {};
     int pmax[3] = {1, 1, 1};
     SfAxis ax[3];
@@ -82,32 +89,22 @@ struct GalerkinMassKernel {
     std::vector<long> cstart;           // first cell of each colour, and the cell count
     Kokkos::View<Real*, MemSpace> K;    // [cell][pt][pair]
     long kstride = 1;
-    stag::detail::LocalLayout xl, yl;   // local layouts of the domain and range
-    int xslot[3][stag::detail::max_components] = {}, yslot[3][stag::detail::max_components] = {};
+    stag::detail::LocalLayout xl;       // the local layout of the forms
+    int xslot[3][stag::detail::max_components] = {};
 
-    // out += S in on ghosted local arrays: S = D M from the domain layout
-    // to the range layout, or with `transpose` S^T = M D from the range
-    // layout to the domain layout. Sum the ghost entries of `out` with
-    // DMLocalToGlobal(..., ADD_VALUES, ...).
-    void apply(const Kokkos::View<const Scalar*, MemSpace>& in, const Kokkos::View<Scalar*, MemSpace>& out,
-               bool transpose) const;
-    // The mass matrix weighted by a 0-form (WeightedMass), for primal
-    // sources without row signs; `vl` and `vslot` are the local layout and
-    // the slot of the 0-forms on the primal vertices.
-    //
     // The weight at the points, per cell in the order of K: the multilinear
     // interpolation of the vertex values `w`.
     [[nodiscard]] Kokkos::View<Real*, MemSpace> point_weights(const Kokkos::View<const Scalar*, MemSpace>& w,
                                                               const stag::detail::LocalLayout& vl, int vslot) const;
-    // out += M[weight] in: apply() with K at each point times its weight.
+    // out += M[weight] in on ghosted local arrays, with K at each point times
+    // its weight. Sum the ghost entries of `out` with
+    // DMLocalToGlobal(..., ADD_VALUES, ...).
     void apply_weighted(const Kokkos::View<const Real*, MemSpace>& weight, const Kokkos::View<const Scalar*, MemSpace>& in,
                         const Kokkos::View<Scalar*, MemSpace>& out) const;
     // out_v += the sum over the points of hat_v (e . K f), so that
     // sum_v w_v out_v = e^T M[w] f (ghost entries to sum).
     void density(const Kokkos::View<const Scalar*, MemSpace>& e, const Kokkos::View<const Scalar*, MemSpace>& f,
                  const Kokkos::View<Scalar*, MemSpace>& out, const stag::detail::LocalLayout& vl, int vslot) const;
-    // out += the diagonal of D M, in the range layout (ghost entries to sum).
-    void diagonal(const Kokkos::View<Scalar*, MemSpace>& out) const;
 };
 
 // Assembled Galerkin star from k-forms hosted on `source` (dofs in the
@@ -154,10 +151,10 @@ struct GalerkinMassKernel {
 // pairing must commute with the dual d).
 //
 // With a non-null `kernel` nothing is assembled (the result is null): the
-// matrix-free data of the dof part go to `kernel` (the boundary columns
-// still go to `boundary`). Throws TypeError when the topology's ghost
-// layers do not cover the basis functions of the owned cells (a stencil
-// width of p + 2 is enough).
+// data of the dof part go to `kernel`, for a primal source with `ydm` = `xdm`
+// and no row signs. Throws TypeError when the topology's ghost layers do not
+// cover the basis functions of the owned cells (a stencil width of p + 2 is
+// enough).
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true,
                   GalerkinBoundary* boundary = nullptr, bool natural_walls = false,

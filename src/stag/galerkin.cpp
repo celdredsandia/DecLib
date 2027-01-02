@@ -321,7 +321,7 @@ void sf_accumulate(const SfParams& prm, const SfAxis& ax0, const SfAxis& ax1, co
 
 namespace {
 
-// Scratch sizes of the matrix-free kernels: the interpolated values of every
+// Scratch sizes of the kernels of WeightedMass: the interpolated values of every
 // stratum, two contraction buffers and the local coefficients.
 struct MfSizes {
     int ppc, buf, loc;
@@ -341,41 +341,26 @@ MfSizes mf_sizes(const GalerkinMassKernel& k)
 
 } // namespace
 
-namespace {
-
-// GalerkinMassKernel::apply(), with K at each point times `weight` unless that is empty.
-void apply_mass(const GalerkinMassKernel& km, const Kokkos::View<const Scalar*, MemSpace>& in,
-                const Kokkos::View<Scalar*, MemSpace>& out, bool transpose, const Kokkos::View<const Real*, MemSpace>& weight)
+void GalerkinMassKernel::apply_weighted(const Kokkos::View<const Real*, MemSpace>& weight,
+                                        const Kokkos::View<const Scalar*, MemSpace>& in,
+                                        const Kokkos::View<Scalar*, MemSpace>& out) const
 {
-    const auto& strata = km.strata;
-    const auto& sign = km.sign;
-    const auto& pair = km.pair;
-    const auto& ax = km.ax;
-    const auto& cells = km.cells;
-    const auto& cstart = km.cstart;
-    const auto& K = km.K;
-    const auto& xl = km.xl, &yl = km.yl;
-    const auto& xslot = km.xslot, &yslot = km.yslot;
-    const int n = km.n, p = km.p, ns = km.ns, npair = km.npair, ncomp = km.ncomp;
-    const long kstride = km.kstride;
     using Policy = Kokkos::TeamPolicy<ExecSpace>;
     using Scratch = Kokkos::View<Real*, ExecSpace::scratch_memory_space, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-    const MfSizes z = mf_sizes(km);
+    const MfSizes z = mf_sizes(*this);
     const std::size_t bytes = Scratch::shmem_size(static_cast<std::size_t>(ns * z.ppc)) + 2 * Scratch::shmem_size(z.buf) +
                               Scratch::shmem_size(z.loc) + Scratch::shmem_size(z.ppc);
     const SfAxis a0 = ax[0], a1 = ax[1], a2 = ax[2];
     const auto cl = cells;
     const auto Kv = K;
     const auto wv = weight;
-    const bool weighted = weight.extent(0) > 0;
     const long ks = kstride;
-    const stag::detail::LocalLayout gl = transpose ? yl : xl, sl = transpose ? xl : yl;
+    const stag::detail::LocalLayout gl = xl;
     struct Small {
         int n, p, ns, npair, ncomp, ppc;
         unsigned strata[3];
-        Real gsign[3], ssign[3];
         int pair[3][3];
-        int gslot[3][stag::detail::max_components], sslot[3][stag::detail::max_components];
+        int slot[3][stag::detail::max_components];
     } P{};
     P.n = n;
     P.p = p;
@@ -385,13 +370,8 @@ void apply_mass(const GalerkinMassKernel& km, const Kokkos::View<const Scalar*, 
     P.ppc = z.ppc;
     for (int i = 0; i < ns; ++i) {
         P.strata[i] = strata[i];
-        P.gsign[i] = transpose ? sign[i] : 1;
-        P.ssign[i] = transpose ? 1 : sign[i];
         for (int j = 0; j < 3; ++j) P.pair[i][j] = pair[i][j];
-        for (int c = 0; c < ncomp; ++c) {
-            P.gslot[i][c] = transpose ? yslot[i][c] : xslot[i][c];
-            P.sslot[i][c] = transpose ? xslot[i][c] : yslot[i][c];
-        }
+        for (int c = 0; c < ncomp; ++c) P.slot[i][c] = xslot[i][c];
     }
     for (std::size_t g = 0; g + 1 < cstart.size(); ++g) {
         const long begin = cstart[g], count = cstart[g + 1] - cstart[g];
@@ -426,7 +406,7 @@ void apply_mass(const GalerkinMassKernel& km, const Kokkos::View<const Scalar*, 
                                     const int f0 = fidx(0, kb[0], m0), f1 = fidx(1, kb[1], m1), f2 = fidx(2, kb[2], m2);
                                     Real v = 0;
                                     if (a0.dof(f0) && a1.dof(f1) && a2.dof(f2))
-                                        v = P.gsign[ib] * in(gl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.gslot[ib][comp]));
+                                        v = in(gl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.slot[ib][comp]));
                                     u((m2 * lb[1] + m1) * lb[0] + m0) = v;
                                 }
                         // t1[m2][m1][q0], t2[m2][q1][q0], U[q2][q1][q0].
@@ -462,7 +442,7 @@ void apply_mass(const GalerkinMassKernel& km, const Kokkos::View<const Scalar*, 
                         for (int pt = 0; pt < npts; ++pt) {
                             Real v = 0;
                             for (int ib = 0; ib < P.ns; ++ib) v += Kc[pt * P.npair + P.pair[ia][ib]] * U(ib * P.ppc + pt);
-                            V(pt) = weighted ? v * wv(c * P.ppc + pt) : v;
+                            V(pt) = v * wv(c * P.ppc + pt);
                         }
                         // t2[q0][q1][l2] = sum_q2, t1[q0][l1][l2] = sum_q1, u[l0][l1][l2] = sum_q0.
                         for (int l2 = 0; l2 < la[2]; ++l2)
@@ -486,28 +466,13 @@ void apply_mass(const GalerkinMassKernel& km, const Kokkos::View<const Scalar*, 
                                     if (!a0.dof(f0) || !a1.dof(f1) || !a2.dof(f2)) continue;
                                     Real v = 0;
                                     for (int q0 = 0; q0 < np[0]; ++q0) v += psi(0, ka[0], q0, l0) * t1((l2 * la[1] + l1) * np[0] + q0);
-                                    out(sl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.sslot[ia][comp])) += P.ssign[ia] * v;
+                                    out(gl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.slot[ia][comp])) += v;
                                 }
                     }
                 }
             });
     }
     Kokkos::fence();
-}
-
-} // namespace
-
-void GalerkinMassKernel::apply(const Kokkos::View<const Scalar*, MemSpace>& in, const Kokkos::View<Scalar*, MemSpace>& out,
-                               bool transpose) const
-{
-    apply_mass(*this, in, out, transpose, {});
-}
-
-void GalerkinMassKernel::apply_weighted(const Kokkos::View<const Real*, MemSpace>& weight,
-                                        const Kokkos::View<const Scalar*, MemSpace>& in,
-                                        const Kokkos::View<Scalar*, MemSpace>& out) const
-{
-    apply_mass(*this, in, out, false, weight);
 }
 
 Kokkos::View<Real*, MemSpace> GalerkinMassKernel::point_weights(const Kokkos::View<const Scalar*, MemSpace>& w,
@@ -653,118 +618,6 @@ void GalerkinMassKernel::density(const Kokkos::View<const Scalar*, MemSpace>& e,
     Kokkos::fence();
 }
 
-void GalerkinMassKernel::diagonal(const Kokkos::View<Scalar*, MemSpace>& out) const
-{
-    using Policy = Kokkos::TeamPolicy<ExecSpace>;
-    using Scratch = Kokkos::View<Real*, ExecSpace::scratch_memory_space, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-    const MfSizes z = mf_sizes(*this);
-    constexpr int L = 6;
-    const int pm = std::max({pmax[0], pmax[1], pmax[2]});
-    const std::size_t bytes = 2 * Scratch::shmem_size(z.buf) + Scratch::shmem_size(static_cast<std::size_t>(3 * pm * L));
-    const SfAxis a0 = ax[0], a1 = ax[1], a2 = ax[2];
-    const auto cl = cells;
-    const auto Kv = K;
-    const long ks = kstride;
-    const stag::detail::LocalLayout sl = yl;
-    struct Small {
-        int n, p, ns, npair, ncomp, pm;
-        unsigned strata[3];
-        Real sign[3];
-        int pair[3][3];
-        int slot[3][stag::detail::max_components];
-    } P{};
-    P.n = n;
-    P.p = p;
-    P.ns = ns;
-    P.npair = npair;
-    P.ncomp = ncomp;
-    P.pm = pm;
-    for (int i = 0; i < ns; ++i) {
-        P.strata[i] = strata[i];
-        P.sign[i] = sign[i];
-        for (int j = 0; j < 3; ++j) P.pair[i][j] = pair[i][j];
-        for (int c = 0; c < ncomp; ++c) P.slot[i][c] = yslot[i][c];
-    }
-    for (std::size_t g = 0; g + 1 < cstart.size(); ++g) {
-        const long begin = cstart[g], count = cstart[g + 1] - cstart[g];
-        if (count <= 0) continue;
-        Policy policy(static_cast<int>(count), 1);
-        policy.set_scratch_size(1, Kokkos::PerTeam(bytes));
-        Kokkos::parallel_for(
-            "declib::galerkin_mass_diagonal", policy, KOKKOS_LAMBDA(const Policy::member_type& team) {
-                const long c = begin + team.league_rank();
-                Scratch t1(team.team_scratch(1), z.buf), t2(team.team_scratch(1), z.buf),
-                    sq(team.team_scratch(1), 3 * P.pm * L);
-                const SfAxis* A[3] = {&a0, &a1, &a2};
-                const int ci[3] = {cl(3 * c), cl(3 * c + 1), cl(3 * c + 2)};
-                const int np[3] = {a0.npt(ci[0]), a1.npt(ci[1]), a2.npt(ci[2])};
-                const Real* Kc = Kv.data() + c * ks;
-                for (int ia = 0; ia < P.ns; ++ia) {
-                    int ka[3], la[3];
-                    // Per axis: functions with the same storage index (a merged
-                    // wall node) act as one; rep[a][l] is the first of them.
-                    int rep[3][L];
-                    for (int a = 0; a < 3; ++a) {
-                        const SfAxis& x = *A[a];
-                        ka[a] = (P.strata[ia] >> a) & 1u;
-                        la[a] = a < P.n ? (ka[a] ? P.p : P.p + 1) : 1;
-                        const int fa = (ci[a] * 2 + ka[a]) * x.p1;
-                        for (int l = 0; l < la[a]; ++l) {
-                            rep[a][l] = l;
-                            for (int e = 0; e < l; ++e)
-                                if (x.raw(fa + e) == x.raw(fa + l)) {
-                                    rep[a][l] = e;
-                                    break;
-                                }
-                        }
-                        // Squares of the combined functions at the points.
-                        for (int q = 0; q < np[a]; ++q)
-                            for (int l = 0; l < la[a]; ++l) {
-                                if (rep[a][l] != l) continue;
-                                Real v = 0;
-                                for (int e = 0; e < la[a]; ++e)
-                                    if (rep[a][e] == l) v += x.tab(((ci[a] * 2 + ka[a]) * x.pmax + q) * x.p1 + e);
-                                sq((a * P.pm + q) * L + l) = v * v;
-                            }
-                    }
-                    const int pr = P.pair[ia][ia];
-                    for (int l2 = 0; l2 < la[2]; ++l2)
-                        for (int q1 = 0; q1 < np[1]; ++q1)
-                            for (int q0 = 0; q0 < np[0]; ++q0) {
-                                Real v = 0;
-                                if (rep[2][l2] == l2)
-                                    for (int q2 = 0; q2 < np[2]; ++q2)
-                                        v += sq((2 * P.pm + q2) * L + l2) * Kc[((q2 * np[1] + q1) * np[0] + q0) * P.npair + pr];
-                                t2((l2 * np[1] + q1) * np[0] + q0) = v;
-                            }
-                    for (int l2 = 0; l2 < la[2]; ++l2)
-                        for (int l1 = 0; l1 < la[1]; ++l1)
-                            for (int q0 = 0; q0 < np[0]; ++q0) {
-                                Real v = 0;
-                                if (rep[1][l1] == l1)
-                                    for (int q1 = 0; q1 < np[1]; ++q1)
-                                        v += sq((1 * P.pm + q1) * L + l1) * t2((l2 * np[1] + q1) * np[0] + q0);
-                                t1((l2 * la[1] + l1) * np[0] + q0) = v;
-                            }
-                    for (int l2 = 0; l2 < la[2]; ++l2)
-                        for (int l1 = 0; l1 < la[1]; ++l1)
-                            for (int l0 = 0; l0 < la[0]; ++l0) {
-                                if (rep[0][l0] != l0 || rep[1][l1] != l1 || rep[2][l2] != l2) continue;
-                                const int f0 = (ci[0] * 2 + ka[0]) * a0.p1 + l0, f1 = (ci[1] * 2 + ka[1]) * a1.p1 + l1,
-                                          f2 = (ci[2] * 2 + ka[2]) * a2.p1 + l2;
-                                if (!a0.dof(f0) || !a1.dof(f1) || !a2.dof(f2)) continue;
-                                Real v = 0;
-                                for (int q0 = 0; q0 < np[0]; ++q0)
-                                    v += sq(q0 * L + l0) * t1((l2 * la[1] + l1) * np[0] + q0);
-                                for (int comp = 0; comp < P.ncomp; ++comp)
-                                    out(sl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.slot[ia][comp])) += P.sign[ia] * v;
-                            }
-                }
-            });
-    }
-    Kokkos::fence();
-}
-
 int galerkin_default_points(const Geometry& geometry, int p)
 {
     if (stag::axis_grids(geometry)) return p + 1;
@@ -774,43 +627,83 @@ int galerkin_default_points(const Geometry& geometry, int p)
     return p + 4;
 }
 
+// The entries of a GalerkinBoundary as a matrix from the boundary cells they
+// read (one column per cell and rank) to the global vector of the range, and
+// the scatter from the ghosted local vector to these cells.
+class BoundaryMatrix {
+public:
+    BoundaryMatrix(const GalerkinBoundary& b, Vec xlocal, Vec y)
+    {
+        std::vector<PetscInt> cells = b.cols;
+        std::sort(cells.begin(), cells.end());
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        const auto n = static_cast<PetscInt>(cells.size());
+        PetscInt m = 0, first = 0;
+        DECLIB_PETSC(VecGetLocalSize(y, &m));
+        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(y)), &matrix_));
+        DECLIB_PETSC(MatSetSizes(matrix_, m, n, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(matrix_, MATAIJKOKKOS));
+        PetscLayout columns;
+        DECLIB_PETSC(MatGetLayouts(matrix_, nullptr, &columns));
+        DECLIB_PETSC(PetscLayoutSetUp(columns));
+        DECLIB_PETSC(PetscLayoutGetRange(columns, &first, nullptr));
+        std::vector<PetscInt> rows = b.rows, cols(b.cols.size());
+        for (std::size_t e = 0; e < cols.size(); ++e)
+            cols[e] = first + static_cast<PetscInt>(std::lower_bound(cells.begin(), cells.end(), b.cols[e]) - cells.begin());
+        DECLIB_PETSC(MatSetPreallocationCOO(matrix_, static_cast<PetscCount>(b.vals.size()), rows.data(), cols.data()));
+        DECLIB_PETSC(MatSetValuesCOO(matrix_, b.vals.data(), INSERT_VALUES));
+        DECLIB_PETSC(MatCreateVecs(matrix_, &data_, nullptr));
+        IS from, to;
+        DECLIB_PETSC(ISCreateGeneral(PETSC_COMM_SELF, n, cells.data(), PETSC_COPY_VALUES, &from));
+        DECLIB_PETSC(ISCreateStride(PETSC_COMM_SELF, n, first, 1, &to));
+        DECLIB_PETSC(VecScatterCreate(xlocal, from, data_, to, &scatter_));
+        DECLIB_PETSC(ISDestroy(&from));
+        DECLIB_PETSC(ISDestroy(&to));
+    }
+    ~BoundaryMatrix()
+    {
+        VecScatterDestroy(&scatter_);
+        VecDestroy(&data_);
+        MatDestroy(&matrix_);
+    }
+    BoundaryMatrix(const BoundaryMatrix&) = delete;
+    BoundaryMatrix& operator=(const BoundaryMatrix&) = delete;
+
+    // y += B xlocal.
+    void apply(Vec xlocal, Vec y) const
+    {
+        DECLIB_PETSC(VecScatterBegin(scatter_, xlocal, data_, INSERT_VALUES, SCATTER_FORWARD));
+        DECLIB_PETSC(VecScatterEnd(scatter_, xlocal, data_, INSERT_VALUES, SCATTER_FORWARD));
+        DECLIB_PETSC(MatMultAdd(matrix_, data_, y, y));
+    }
+    // xlocal += B^T y.
+    void apply_transpose(Vec y, Vec xlocal) const
+    {
+        DECLIB_PETSC(MatMultTranspose(matrix_, y, data_));
+        DECLIB_PETSC(VecScatterBegin(scatter_, data_, xlocal, ADD_VALUES, SCATTER_REVERSE));
+        DECLIB_PETSC(VecScatterEnd(scatter_, data_, xlocal, ADD_VALUES, SCATTER_REVERSE));
+    }
+
+private:
+    Mat matrix_ = nullptr;
+    Vec data_ = nullptr;
+    VecScatter scatter_ = nullptr;
+};
+
 void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y)
 {
     if (!b.any) return;
-    const PetscScalar* x;
-    DECLIB_PETSC(VecGetArrayRead(xlocal, &x));
-    std::vector<PetscScalar> v(b.vals.size());
-    for (std::size_t e = 0; e < v.size(); ++e) v[e] = b.vals[e] * x[b.cols[e]];
-    DECLIB_PETSC(VecRestoreArrayRead(xlocal, &x));
-    DECLIB_PETSC(VecSetValues(y, static_cast<PetscInt>(v.size()), b.rows.data(), v.data(), ADD_VALUES));
-    DECLIB_PETSC(VecAssemblyBegin(y));
-    DECLIB_PETSC(VecAssemblyEnd(y));
+    if (!b.matrix) b.matrix = std::make_shared<const BoundaryMatrix>(b, xlocal, y);
+    b.matrix->apply(xlocal, y);
 }
 
 void apply_galerkin_boundary_transpose(const GalerkinBoundary& b, Vec y, Vec xlocal)
 {
     if (!b.any) return;
-    // Gather the rows this rank's entries need (owned by any rank).
-    const auto m = static_cast<PetscInt>(b.rows.size());
-    IS is;
-    Vec yr;
-    VecScatter sc;
-    DECLIB_PETSC(ISCreateGeneral(PETSC_COMM_SELF, m, b.rows.data(), PETSC_COPY_VALUES, &is));
-    DECLIB_PETSC(VecCreateSeq(PETSC_COMM_SELF, m, &yr));
-    DECLIB_PETSC(VecScatterCreate(y, is, yr, nullptr, &sc));
-    DECLIB_PETSC(VecScatterBegin(sc, y, yr, INSERT_VALUES, SCATTER_FORWARD));
-    DECLIB_PETSC(VecScatterEnd(sc, y, yr, INSERT_VALUES, SCATTER_FORWARD));
-    const PetscScalar* r;
-    PetscScalar* x;
-    DECLIB_PETSC(VecGetArrayRead(yr, &r));
-    DECLIB_PETSC(VecGetArray(xlocal, &x));
-    for (std::size_t e = 0; e < b.vals.size(); ++e) x[b.cols[e]] += b.vals[e] * r[e];
-    DECLIB_PETSC(VecRestoreArray(xlocal, &x));
-    DECLIB_PETSC(VecRestoreArrayRead(yr, &r));
-    VecScatterDestroy(&sc);
-    VecDestroy(&yr);
-    ISDestroy(&is);
+    if (!b.matrix) b.matrix = std::make_shared<const BoundaryMatrix>(b, xlocal, y);
+    b.matrix->apply_transpose(y, xlocal);
 }
+
 void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
 {
     PetscInt dim = 0;
@@ -1505,7 +1398,7 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
         Kokkos::deep_copy(acch, accv);
     }
 
-    // Matrix-free: the tables, metric factors and colouring of the cells
+    // For WeightedMass: the tables, metric factors and colouring of the cells
     // this rank owns (dual cells by their primal vertex).
     if (kernel) {
         if (p > 5) throw Error("galerkin_star: the sum-factorization kernel handles orders up to 6");
@@ -1516,18 +1409,12 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
         km.ns = ns;
         km.ncomp = ncomp;
         km.xl = xl;
-        km.yl = stag::detail::local_layout(ydm);
-        const auto ys = stag::detail::slots_of(ydm, n);
         int npair = 0;
         for (int ia = 0; ia < ns; ++ia) {
             const unsigned A = strata[static_cast<std::size_t>(ia)];
             km.strata[ia] = A;
-            km.sign[ia] = row_signs ? complement_sign(A, n) : 1;
             const int si = stag::detail::stratum_index(stratum_of(A), n);
-            for (int c = 0; c < ncomp; ++c) {
-                km.xslot[ia][c] = xs.s[si][c];
-                km.yslot[ia][c] = ys.s[si][c];
-            }
+            for (int c = 0; c < ncomp; ++c) km.xslot[ia][c] = xs.s[si][c];
             for (int ib = ia; ib < ns; ++ib) km.pair[ia][ib] = km.pair[ib][ia] = npair++;
         }
         km.npair = npair;
@@ -1553,20 +1440,19 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
             for (int sa = lo; sa < hi; ++sa) own[a].push_back(sa);
             if (!primal && !b.periodic && hi == b.N) own[a].push_back(b.N);
             // Raw indices (local element index) of the dof functions, checked
-            // against the ghost layers of both layouts.
+            // against the ghost layers.
             auto dof_of = [&](int sa, int kind, int l) {
                 const int t = b.stencil_start(sa) + l;
                 return kind || !(natural && b.extended(t));
             };
-            const auto& yl = km.yl;
             std::vector<std::vector<long>> rows(own[a].size());
             for (std::size_t c = 0; c < own[a].size(); ++c)
                 for (int kind = 0; kind < 2; ++kind)
                     for (int l = 0; l < (kind ? p : p + 1); ++l) {
                         if (!dof_of(own[a][c], kind, l)) continue;
                         const int r = raw_index(a, b.stencil_start(own[a][c]) + l, kind != 0);
-                        if (r < xl.g0[a] || r >= xl.g0[a] + xl.gn[a] || r < yl.g0[a] || r >= yl.g0[a] + yl.gn[a])
-                            throw TypeError("HodgeStar: the matrix-free Galerkin star of order " + std::to_string(p + 1) +
+                        if (r < xl.g0[a] || r >= xl.g0[a] + xl.gn[a])
+                            throw TypeError("WeightedMass: the Galerkin star of order " + std::to_string(p + 1) +
                                             " needs a topology stencil width of at least " + std::to_string(p + 2) +
                                             " (stag::Topology options stencil_width)");
                         rows[c].push_back(2L * r + kind);

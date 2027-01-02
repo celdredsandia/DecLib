@@ -110,9 +110,8 @@ boundary stars with several entries per row. The items below are what the audit 
   `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
-  weights per class would do), and the opt-in matrix-free Galerkin mass
-  matrix. `plans/TODO-remaining-stencil-pieces.md` says how each of them
-  goes.
+  weights per class would do). `plans/TODO-remaining-stencil-pieces.md`
+  says how each of them goes.
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its
@@ -146,7 +145,7 @@ boundary stars with several entries per row. The items below are what the audit 
   `PolynomialGeometry` are replicated on every rank. Distributed, ghosted
   metric data on the device would move the assembly to Kokkos kernels and
   bound the memory per rank. The MGD metric factors are host callbacks
-  evaluated serially too (they dominate the matrix-free build).
+  evaluated serially too.
 - **Fix: the Lie derivative outside the reconstruction.** One application
   costs nearly the same with every pencil rule (upwind 0.86 to 0.94 of
   WENO5, `tools/studies/extrusion-reconstructions/FINDINGS.md` section
@@ -183,10 +182,9 @@ boundary stars with several entries per row. The items below are what the audit 
   cost per iteration, so it gains nothing. The dual-sourced collocation
   stars keep Jacobi (11 to 18 and up to 36 iterations there; the tensor
   product gains only on orthogonal maps).
-- **Fix: MGD matrix-free and order-6 costs.** The matrix-free apply costs 5
-  to 7 times the assembled product on CPUs (order 6, 3D); the assembled
-  order-6 3D build is bound by the memory traffic of its dense rows (about
-  3 300 nonzeros per row for 1-forms).
+- **Fix: cost of building the order-6 MGD star in 3D.** The build is bound
+  by the memory traffic of its dense rows (about 3 300 nonzeros per row for
+  1-forms).
 - **Fix: matrix-free transpose of the sparse high-order star.** It uses the
   assembled matrix (`LinearOperator`'s default).
 - **Fix: transposed WENO derivatives near walls.** In 3D with cut cells

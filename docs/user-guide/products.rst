@@ -361,7 +361,7 @@ The operator is linear in both arguments, with exact transposes and
 assembled partial applications, so graphs differentiate it exactly. The
 diagonal, metric-averaged and discrete geometric stars run generated kernels
 in graphs; the others are calls (two sparse matrices for the collocation star,
-the kernel of ``HodgeOptions::matrix_free`` for the Galerkin star).
+the quadrature of the Galerkin star).
 
 .. code-block:: cpp
 

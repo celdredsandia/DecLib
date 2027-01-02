@@ -865,7 +865,8 @@ into 4a host speed-ups, 4b Kokkos sum-factorized kernel and matrix-free
   run in host parallel loops. Only cells with natural-data functions stay
   on the host, for their boundary columns only. Degree up to 5 (6 local
   functions per axis).
-- Matrix-free (`HodgeOptions::matrix_free`, opt-in: Chris chose
+- Matrix-free (`HodgeOptions::matrix_free`; removed again in
+  `plans/TODO-remaining-stencil-pieces.md`, section E; opt-in: Chris chose
   "assembled by default" on a card, 2026-12-10): `GalerkinMassKernel`
   keeps `K`, the tables and the coloured owned source cells. Apply:
   gather from the local vector, interpolate per stratum by three
