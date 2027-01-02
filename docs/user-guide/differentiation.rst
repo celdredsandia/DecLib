@@ -704,7 +704,10 @@ of the limiter (piecewise; ``TriskQ::piecewise_jacobian_left()`` for the
 operator alone), and :math:`Q`'s derivative in :math:`\tilde F` is
 piecewise too, because the signs of :math:`W\tilde F` choose the upwind side.
 ``Linearization::Approximate`` freezes how far the limiter moves each edge
-value, together with the WENO weights.
+value, together with the WENO weights. With a cap of the coefficients by the
+depth (:ref:`thin layers in rotation <trisk-thin-layers>`) the mass is a fourth input of
+``TriskQ::node``. The derivatives in :math:`\tilde q` and :math:`\tilde h` are
+those of the active branch, and ``Approximate`` freezes the factors of the cap.
 
 ``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
 gradient term :math:`r \odot dB` of the shallow water equations, so both

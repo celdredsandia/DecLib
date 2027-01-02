@@ -2472,7 +2472,7 @@ PYBIND11_MODULE(_core, m)
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
                         Real weno_epsilon, const std::vector<BoundaryRegion>& open, const std::string& upwind,
                         int centered_order, const PyEdgeBound& bound, const PyForm* flux,
-                        const std::string& weno_weights) {
+                        const std::string& weno_weights, Real depth_ratio, const PyForm* mass) {
             TriskQOptions o;
             o.centered_order = centered_order;
             if (scheme == "energy-conserving")
@@ -2513,16 +2513,19 @@ PYBIND11_MODULE(_core, m)
             o.open = open;
             o.bound = edge_bound(bound);
             o.flux = flux ? flux->p.get() : nullptr;
-            using Held = std::array<std::shared_ptr<Form>, 2>;
-            const auto held = std::make_shared<Held>(Held{velocity ? velocity->p : nullptr, flux ? flux->p : nullptr});
-            Form* any = velocity ? velocity->p.get() : flux ? flux->p.get() : nullptr;
+            o.depth_ratio = depth_ratio;
+            o.mass = mass ? mass->p.get() : nullptr;
+            using Held = std::array<std::shared_ptr<Form>, 3>;
+            const auto held = std::make_shared<Held>(
+                Held{velocity ? velocity->p : nullptr, flux ? flux->p : nullptr, mass ? mass->p : nullptr});
+            Form* any = velocity ? velocity->p.get() : flux ? flux->p.get() : mass ? mass->p.get() : nullptr;
             return PyBilinear{TriskQ::create(s.p, o), any ? std::shared_ptr<Form>(held, any) : nullptr};
         },
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
         py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{},
         py::arg("weno_upwind") = "sign", py::arg("centered_order") = 2, py::arg("bound"), py::arg("flux") = nullptr,
-        py::arg("weno_weights") = "jiang_shu");
+        py::arg("weno_weights") = "jiang_shu", py::arg("depth_ratio") = 0.0, py::arg("mass") = nullptr);
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
@@ -2546,10 +2549,19 @@ PYBIND11_MODULE(_core, m)
               if (!d) return std::nullopt;
               return keep(std::move(d), {q.p, F.p, B.carrier});
           });
-    m.def("trisk_q_node", [as_trisk_q](const PyBilinear& B, const PyExpr& q, const PyExpr& F, const PyExpr& u) {
-        const TriskQ& Q = as_trisk_q(B);
-        return PyExpr{(*TriskQ::node(Q.right(), Q.options()))({q.e, F.e, u.e})};
-    });
+    m.def("trisk_q_mass_derivative",
+          [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) -> std::optional<PyOp> {
+              OpPtr d = as_trisk_q(B).mass_derivative(*q.p, *F.p);
+              if (!d) return std::nullopt;
+              return keep(std::move(d), {q.p, F.p, B.carrier});
+          });
+    m.def("trisk_q_node",
+          [as_trisk_q](const PyBilinear& B, const PyExpr& q, const PyExpr& F, const PyExpr& u, const PyExpr* h) {
+              const TriskQ& Q = as_trisk_q(B);
+              std::vector<Expr> x{q.e, F.e, u.e};
+              if (h) x.push_back(h->e);
+              return PyExpr{(*TriskQ::node(Q.right(), Q.options()))(x)};
+          });
     m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
         dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
     });

@@ -1040,3 +1040,17 @@ Chris, 2027-01-01: "Let's do all of them!" (the items of this plan in
      change: no compile is slow enough to need more;
    - multi-block grids do not exist yet (`TODO-block-structured-grids.md`, a
      plan under review); these operators are stencils like all others there.
+5. **Nearly dry cells with rotation.** `TriskQOptions::depth_ratio` caps the
+   coefficients of the energy-conserving `TriskQ` by the depth. Notes:
+   - the cause is not `q = f/h` alone: in a pair of a thin and a deep edge it
+     multiplies the flux of the deep one, so the thin layer feels the Coriolis
+     acceleration times the ratio of the depths. A bound of `q` by its
+     neighbours cannot see that;
+   - the factor is symmetric in the pair, so the term still does no work. No
+     friction is needed, and depths that vary by less than `kappa` between
+     neighbours see no change;
+   - `QScheme::Accurate` is refused. In a small model a cap per edge kept all
+     but one run from blowing up, but the energy grew up to 17 times;
+   - with a uniform vorticity `q R h` is the same at every vertex, a tie of
+     the maximum: derivatives in the mass at a fixed `q` have a kink there,
+     those with `q = eta / R h` composed do not.

@@ -614,6 +614,33 @@ struct TriskQOptions {
      * input instead.
      */
     const Form* flux = nullptr;
+    /**
+     * @brief The cap of the coefficients by the depth: the largest ratio \f$\kappa\f$ of depths across which Q takes
+     *        its coefficients as they are; 0 for no cap.
+     *
+     * Between a thin and a deep edge \f$\tilde q \sim f / h\f$ of the thin one multiplies the flux of the deep one, so the
+     * fluid in the thin layer feels the Coriolis acceleration times the ratio of the depths. With a cap every
+     * coefficient of a pair of edges takes the factor
+     * \f[
+     *   \min\Bigl(1, \frac{\kappa \max(|\eta_e|, |\eta_{e'}|)}{\max(h_e, h_{e'})\, c_{e, e'}}\Bigr)
+     * \f]
+     * with \f$c_{e, e'}\f$ the larger size of the edge values \f$\hat q\f$ of the two (at walls of what the #wall_rule
+     * puts in their place), \f$\eta_e\f$ the larger \f$\tilde q\, R\tilde h\f$ per area at the ends of the edge value and
+     * \f$h_e\f$ the larger \f$\tilde h\f$ per area beside the edge. No pair then accelerates the fluid by more than
+     * \f$\kappa\f$ times the absolute vorticity times the velocity at the other edge. The factor is symmetric, so the
+     * product stays antisymmetric. It is 1 where \f$\kappa\f$ bounds the ratio of the depths around the two edges and the
+     * edge values lie between those of \f$\tilde q\f$ at the ends; where it is less, a uniform \f$\tilde q\f$ does not
+     * give the multiple of W, and along walls of GridMapping::straight_on_primal() the total circulation is not exact.
+     * Prescribed fluxes through open faces of that mapping have no cap. Needs QScheme::EnergyConserving and a value of
+     * at least 1; 2 to 4 is a good choice.
+     */
+    Real depth_ratio = 0;
+    /**
+     * @brief The mass \f$\tilde h\f$ (twisted 2-form) of the cap by the depth, held by reference: it must outlive the
+     *        operator, and updating it updates Q. The one in the denominator of \f$\tilde q = (du + f) / R\tilde h\f$;
+     *        TriskQ::node() takes it as its fourth input instead.
+     */
+    const Form* mass = nullptr;
 };
 
 /**
@@ -656,7 +683,9 @@ public:
      *         grid's stencil width is below 2 (Weno of order 3, Centered of
      *         order 4) or 3 (orders 5 and 6); with a bound, without a flux,
      *         for one of another space, for invalid parameters and a stencil
-     *         width below that of the bound (EdgeBoundOptions).
+     *         width below that of the bound (EdgeBoundOptions); with a cap,
+     *         without a mass, for one of another space, for a
+     *         TriskQOptions::depth_ratio below 1 and for QScheme::Accurate.
      */
     [[nodiscard]] static std::shared_ptr<const TriskQ> create(SpacePtr fluxes, const TriskQOptions& options = {});
     ~TriskQ() override;
@@ -689,6 +718,12 @@ public:
      * active branch (DerivativeQuality::Piecewise). The product is
      * continuous in \f$\tilde F\f$ with QScheme::Accurate.
      *
+     * With TriskQOptions::depth_ratio the mass is the fourth input, instead
+     * of TriskQOptions::mass (ignored). The derivatives in it and in
+     * \f$\tilde q\f$ are those of the active branch
+     * (DerivativeQuality::Piecewise); Linearization::Approximate freezes the
+     * factors of the cap.
+     *
      * Second derivatives in every pair of inputs: exact in \f$\tilde q\f$ and
      * \f$\tilde F\f$, of the active branch in \f$u\f$.
      * @throws TypeError as create().
@@ -706,14 +741,15 @@ public:
     void apply(const Form& a, const Form& b, Form& c) const override;
     /// @brief \f$\tilde F \mapsto Q(\tilde q) \tilde F\f$, with the edge values of \f$\tilde q\f$ kept until it or the velocity change.
     [[nodiscard]] OpPtr fix_left(const Form& a) const override;
-    /// @brief \f$\tilde q \mapsto Q(\tilde q) \tilde F\f$. @throws TypeError for Weno and with a bound (use linearization()).
+    /// @brief \f$\tilde q \mapsto Q(\tilde q) \tilde F\f$. @throws TypeError for Weno and with a bound or a cap (use linearization()).
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
-    /// @brief False for Weno and with a bound.
+    /// @brief False for Weno and with a bound or a cap.
     [[nodiscard]] bool is_linear_in_left() const noexcept override;
     /**
      * @brief \f$\tilde p \mapsto Q(\tilde p) \tilde F\f$ with the WENO
-     *        weights, upwind sides and blends of the bound frozen at @p q:
-     *        fix_right() for Centered and Apvm without a bound.
+     *        weights, upwind sides and blends of the bound and factors of the
+     *        cap frozen at @p q: fix_right() for Centered and Apvm without
+     *        a bound and a cap.
      *
      * Applied to @p q itself it gives `apply(q, F)`. Holds both forms by
      * reference.
@@ -721,11 +757,11 @@ public:
     [[nodiscard]] OpPtr linearization(const Form& q, const Form& F) const;
     /// @brief linearization(a, b).
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& a, const Form& b) const override;
-    /// @brief True without a bound: Weno's edge values are smooth in \f$\tilde q\f$ at a fixed velocity.
+    /// @brief True without a bound and a cap: Weno's edge values are smooth in \f$\tilde q\f$ at a fixed velocity.
     [[nodiscard]] bool has_exact_jacobian_left() const noexcept override;
-    /// @brief True: with a bound the derivative of the active branch.
+    /// @brief True: with a bound or a cap the derivative of the active branch.
     [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override { return true; }
-    /// @brief exact_jacobian_left(), or with a bound the same of the active branch.
+    /// @brief exact_jacobian_left(), or with a bound or a cap the same of the active branch.
     [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& a, const Form& b) const override;
     /**
      * @brief \f$\delta\tilde q \mapsto \partial_{\tilde q} (Q(\tilde q) \tilde F)\, \delta\tilde q\f$ at
@@ -736,7 +772,7 @@ public:
      *        read as apply() reads those of \f$\tilde q\f$.
      *
      * Holds both forms by reference.
-     * @throws TypeError with a bound (use piecewise_jacobian_left()).
+     * @throws TypeError with a bound or a cap (use piecewise_jacobian_left()).
      */
     [[nodiscard]] OpPtr exact_jacobian_left(const Form& a, const Form& b) const override;
     /// @brief True: every edge reconstruction has linearization().
@@ -752,6 +788,11 @@ public:
      * as zero there). Holds both forms and the velocity by reference.
      */
     [[nodiscard]] OpPtr velocity_derivative(const Form& q, const Form& F) const;
+    /**
+     * @brief The derivative of \f$Q(\tilde q) \tilde F\f$ in the mass of the cap (TriskQOptions::mass) at a fixed
+     *        \f$\tilde q\f$, of the active branch, or null without a cap. Holds the forms by reference.
+     */
+    [[nodiscard]] OpPtr mass_derivative(const Form& q, const Form& F) const;
     /**
      * @brief The edge values \f$\hat q\f$ of @p q, one per edge, written in
      *        the layout of the straight 1-forms (range()).

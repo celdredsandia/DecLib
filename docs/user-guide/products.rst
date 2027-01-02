@@ -859,20 +859,58 @@ potential vorticity of a uniform thickness, on :math:`100^2` cells. Relative L1 
 With ``RatioBounds::Local`` and ``Axis`` or ``Star`` no stage left the range of a cell and its face
 neighbours by more than round-off.
 
-How thin a layer the equations bear is a question of the time step more
-than of the bound: the condition contains :math:`|\tilde F_e|/h_e`, the
-velocity, and in a nearly dry cell with rotation :math:`\tilde q = f/h`
-is large and can accelerate the fluid until the admissible step vanishes. In the
-experiments behind the example (a column of depth 0.5 on a layer of
-:math:`10^{-3}`, 16 x 16 cells, WENO5 depths) every run without bounds
-reached negative depths or stopped there, without rotation as with it. With
-the thickness bound alone every run without rotation stayed nonnegative to
-the end. With rotation the bound of :math:`\hat q_e` was needed as well. With
-``straight_on_primal`` and ``QScheme::EnergyConserving`` even both bounds did
-not keep the velocity, and with it the step, within limits; the only negative
-depth seen there came from a stage at 4.6 times the admissible step.
-``examples/trisk_shallow_water.cpp`` and ``.py`` run the case with and without
-the bounds.
+.. _trisk-thin-layers:
+
+**Thin layers in rotation.** The admissible time step contains
+:math:`|\tilde F_e|/h_e`, the velocity, so a layer that speeds up without
+limit ends the run whatever the bounds. That is what a nearly dry cell does in
+rotation with ``QScheme::EnergyConserving``: the pair of a thin edge
+:math:`e` and a deep edge :math:`e'` has the coefficient
+:math:`(\hat q_e + \hat q_{e'})/2 \approx f / 2h_e`, which multiplies
+:math:`\tilde F_{e'} \approx h_{e'} u_{e'}`, so the fluid in the thin layer
+feels the Coriolis acceleration times the ratio of the depths.
+``TriskQOptions::depth_ratio`` (:math:`\kappa`, 0 for none) caps the
+coefficients by the depth. Each one takes the factor
+
+.. math::
+
+   \min\left(1,\; \frac{\kappa\, \max(|\eta_e|, |\eta_{e'}|)}
+   {\max(h_e, h_{e'})\, \max(|\hat q_e|, |\hat q_{e'}|)}\right) ,
+
+with :math:`\eta_e` the larger absolute vorticity
+:math:`\tilde q\, R\tilde h` per area at the ends of the edge value and
+:math:`h_e` the larger depth beside the edge (at walls the coefficients of the
+wall rule take the place of :math:`\hat q`).
+
+- No pair of edges then accelerates the fluid by more than :math:`\kappa`
+  times the absolute vorticity times the velocity at the other edge.
+- The factor is the same for :math:`(e, e')` and :math:`(e', e)`, so the term
+  stays antisymmetric and does no work.
+- It is 1 where the depths around the two edges differ by less than the
+  factor :math:`\kappa` and the edge values lie between the values at the ends, so
+  flows without thin layers do not change. Where it is less, a uniform
+  :math:`\tilde q` does not stay uniform, and with ``straight_on_primal``
+  walls the total circulation is not exact.
+- ``TriskQ`` reads the depth from ``TriskQOptions::mass``, held by reference,
+  and ``TriskQ::node`` from a fourth input. The derivatives in
+  :math:`\tilde q` and in the mass
+  (``TriskQ::mass_derivative``) are those of the active branch.
+- ``QScheme::Accurate`` is refused: it does not conserve energy, and its
+  energy grew in experiments with a cap of the same kind.
+
+Measured (``tools/studies/local-bounds/FINDINGS.md``, section 5): a column of
+depth 0.5 falls onto a layer of depth :math:`10^{-3}` or :math:`10^{-5}`, 16 x
+16 cells, WENO5 depths with ``EdgeBound::Positive`` and :math:`\hat q` with
+``EdgeBound::Local``, rotation :math:`f = 2` and 10, both mappings. Without the
+cap seven of the eight runs speed up beyond 40 times the wave speed; with
+:math:`\kappa` = 1, 2 and 4 all 24 finish, with velocities up to 9, depths
+that stay nonnegative and energies within 0.4%. Take 2 to 4. The cap makes
+``TriskQ`` with centered edge values 2 to 2.6 times as expensive.
+
+Without rotation the thickness bound alone is enough: every run without any
+bound reached negative depths, and with it every one stayed nonnegative to the
+end. ``examples/trisk_shallow_water.cpp`` and ``.py`` run the column with and
+without the bounds and the cap.
 
 .. code-block:: cpp
 
@@ -888,12 +926,18 @@ the bounds.
    F = (*r)(flux);
    Form vort = (*Q)(q, F);
 
+   qo.scheme = QScheme::EnergyConserving;            // a thin layer in rotation
+   qo.depth_ratio = 2;
+   qo.mass = &h;                                     // held by reference
+   auto Qthin = TriskQ::create(T1, qo);
+
 .. code-block:: python
 
    r = dl.MassFluxRatio(h, flux, dl.DepthReconstruction.WENO, bound=dl.EdgeBound.POSITIVE)
    F = r(flux)
    Q = dl.TriskQ(T1, dl.QScheme.ACCURATE, bound=dl.EdgeBound.LOCAL, flux=F)
    vort = Q(q, F)
+   Qthin = dl.TriskQ(T1, bound=dl.EdgeBound.LOCAL, flux=F, depth_ratio=2, mass=h)  # a thin layer in rotation
 
 **Wall closure with** ``twisted_on_primal``. The half dual edges that cross
 the walls carry :math:`u = 0` (held, not evolved), and the extended boundary
@@ -6420,6 +6464,10 @@ produce. Start from the field that has to stay in bounds:
    * - Potential vorticity of a TRiSK model
      - ``TriskQOptions::bound = EdgeBound::Local`` with ``QScheme::Accurate``
      - none
+   * - Thin layers of a rotating TRiSK model
+     - ``MassFluxRatioOptions::bound = EdgeBound::Positive`` and ``TriskQOptions::depth_ratio`` with
+       ``QScheme::EnergyConserving``
+     - ``depth_ratio = 2``
    * - Steady states and implicit steps
      - ``MixingRatio`` or an ``EdgeBound``: they know no time step
      - ``RatioBounds::Local`` or ``Global``

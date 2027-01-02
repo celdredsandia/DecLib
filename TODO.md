@@ -46,7 +46,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [3. Hodge stars](#3-hodge-stars) |  | 8 | 16 | 11 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 13 | 8 | 13 |
-| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
+| [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 7 | 8 | 6 | 9 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
@@ -516,12 +516,6 @@ the three cup products (straight, `AdjointCup`, `WhitneyCup`) exist
   It makes the energy-conserving `TriskQ` neutrally stable there; stretched
   and mapped grids and walls (where the cross average replaces a missing
   neighbour by the edge itself) are not measured.
-
-- **Fix: nearly dry cells with rotation.** The bounds keep the thickness
-  nonnegative, but `q = f/h` of a thin layer can accelerate the fluid until
-  the admissible time step vanishes (a column on a layer of 1e-3; worst with
-  the energy-conserving `TriskQ` on `straight_on_primal`). Candidates: a
-  limit of `q` that depends on the thickness, friction in thin layers.
 
 ### Later
 

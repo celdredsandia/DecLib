@@ -221,8 +221,14 @@ bool run(const GridMapping& mapping, bool walls, QWallRule rule, DepthReconstruc
     return ok;
 }
 
-// A column that falls onto a thin layer, SSP-RK3; returns the smallest depth, or a negative one as soon as there is.
-Real thin_layer(bool bounded, const char* label)
+// A column that falls onto a thin layer, SSP-RK3: the smallest depth, or a negative one as soon as there is, and
+// whether the run reached its end. In fast rotation the fluid speeds up without limit unless the coefficients of Q
+// are capped by the depth (depth_ratio).
+struct ThinLayer {
+    Real least;
+    bool done;
+};
+ThinLayer thin_layer(bool bounded, const char* label, Real rotation = 2, Real depth_ratio = 0)
 {
     const PetscInt N = 16;
     auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, {.cells = {N, N}, .stencil_width = 3});
@@ -234,18 +240,20 @@ Real thin_layer(bool bounded, const char* label)
         v[0] = 1e-3 + 0.5 * std::max(0.0, 1 - r2 / 0.06);
     });
     Form u = s.S1->zeros(), F = s.T1->zeros();
-    const Form f = s.S2->from_function([](auto, auto v) { v[0] = 2.0; });
+    const Form f = s.S2->from_function([&](auto, auto v) { v[0] = rotation; });
     if (bounded) {
         s.ratio.bound = EdgeBound::Positive;
         TriskQOptions qo;
         qo.bound = EdgeBound::Local;
         qo.flux = &F; // whose signs give the upwind sides
+        qo.depth_ratio = depth_ratio;
+        qo.mass = &h;
         s.Q = TriskQ::create(s.T1, qo);
     }
     const Real e0 = s.energy(h, u), m0 = sum(h), end = 1.25 / std::sqrt(0.5 * s.g);
     Real t = 0, least = 1;
     int steps = 0;
-    for (; t < end && least >= -1e-12 && steps < 2000; ++steps) {
+    for (; t < end && least >= -1e-12 && N * max_abs(u) < 100; ++steps) {
         // kappa dt (volume out of a cell) <= its measure, with a margin of 2 for the later stages: at most four edges
         // with the volume flux |u_e|, kappa = 2. And the gravity waves.
         const Real dt = std::min({0.2 / N / std::sqrt(0.5 * s.g), 0.5 / (N * N * 2 * 4 * std::max(max_abs(u), 1e-12)), end - t});
@@ -268,7 +276,7 @@ Real thin_layer(bool bounded, const char* label)
     }
     PetscPrintf(PETSC_COMM_WORLD, "%-44s energy %.1e  mass %.1e  smallest depth %.1e%s\n", label,
                 std::abs(s.energy(h, u) - e0) / e0, std::abs(sum(h) - m0) / m0, least, t < end ? "  (stopped)" : "");
-    return least;
+    return {least, t >= end};
 }
 
 } // namespace
@@ -293,8 +301,10 @@ int main(int argc, char** argv)
         ok &= run(m2, true, bd, DepthReconstruction::Upwind, false, "straight_on_primal box, upwind depth");
         ok &= run(m2, true, bd, DepthReconstruction::Weno, false, "straight_on_primal box, WENO5 depth");
         ok &= run(m1, true, bd, DepthReconstruction::Weno, false, "twisted_on_primal box, WENO5 depth");
-        ok &= thin_layer(false, "thin layer, WENO5 depth without bounds") < 0;
-        ok &= thin_layer(true, "thin layer, bounds of h and q") > -1e-12;
+        ok &= thin_layer(false, "thin layer, WENO5 depth without bounds").least < 0;
+        ok &= thin_layer(true, "thin layer, bounds of h and q").least > -1e-12;
+        ok &= !thin_layer(true, "thin layer, fast rotation, bounds", 10).done;
+        ok &= thin_layer(true, "thin layer, fast rotation, bounds and cap", 10, 2).done;
     }
     PetscFinalize();
     return ok ? 0 : 1;

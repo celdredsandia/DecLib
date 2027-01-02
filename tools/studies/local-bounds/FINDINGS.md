@@ -438,6 +438,25 @@ the potential vorticity that `TriskQ` (`Accurate`, WENO5) moves over a uniform t
 The order is that of the densities in section 1. With no bound the values reach -1.2e-3 and -1.1e-3; the thickness has a layer of 0.1 below the shapes
 (the table is relative to it), so that `Positive` has nothing to do there.
 
+**Thin layers in rotation** (`trisk-thin.txt`; `trisk_bounds.py thin`): a column of depth 0.5 falls onto a thin layer, 16 x 16 cells, WENO5 depths with
+`Positive`, centred edge values of the potential vorticity with `Local`, the energy-conserving `TriskQ`, SSP-RK3 with half the admissible step. The largest speed (the
+waves have 2.2); a run stops at 100:
+
+| | `depth_ratio` 0 | 1 | 2 | 4 |
+|---|---|---|---|---|
+| `straight_on_primal`, layer 1e-3, f = 2 | stopped | 3.1 | 4.0 | 6.4 |
+| `straight_on_primal`, layer 1e-3, f = 10 | stopped | 5.7 | 4.4 | 6.3 |
+| `straight_on_primal`, layer 1e-5, f = 2 | stopped | 3.4 | 3.3 | 4.1 |
+| `straight_on_primal`, layer 1e-5, f = 10 | stopped | 8.2 | 8.8 | 4.0 |
+| `twisted_on_primal`, layer 1e-3, f = 2 | 2.9 | 3.9 | 3.5 | 3.1 |
+| `twisted_on_primal`, layer 1e-3, f = 10 | stopped | 4.0 | 3.7 | 6.4 |
+| `twisted_on_primal`, layer 1e-5, f = 2 | stopped | 3.7 | 3.2 | 5.2 |
+| `twisted_on_primal`, layer 1e-5, f = 10 | stopped | 5.5 | 3.6 | 4.4 |
+
+With the cap no depth turned negative and the energy changed by at most 3.3e-3. There is no best value between 1 and 4; 2 leaves flows alone whose
+depth varies by less than a factor of 2 from cell to cell. One application of `TriskQ` with centred edge values takes 0.18 ms instead of 0.07 to 0.09 on 128^2
+(compiled, on a busy machine).
+
 **Costs side by side** (`all-cost-*.txt`, `trisk-cost.txt`; WENO5-Z with a fixed epsilon, compiled kernels, one core of an idle machine,
 milliseconds per application, all from one build, the smallest of four rounds):
 

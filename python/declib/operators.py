@@ -3482,6 +3482,15 @@ class TriskQ(BilinearOperator):
         ``Q`` is applied to. Needed with a bound; :meth:`node` takes them from its input instead.
     weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
         The WENO weights, ``JIANG_SHU`` or ``Z``.
+    depth_ratio : float, default 0
+        The cap of the coefficients by the depth, for thin layers in rotation: no pair of edges accelerates the
+        fluid by more than ``depth_ratio`` times the absolute vorticity times the velocity at the other edge. It
+        changes nothing where the depths around the two edges vary by less than this factor, and ``Q`` stays
+        antisymmetric. At least 1 (2 to 4 is a good choice), or 0 for no cap; needs
+        :attr:`QScheme.ENERGY_CONSERVING`.
+    mass : Form, optional
+        The mass (twisted 2-form) of that cap, the one in the denominator of ``q``, held by reference. Needed with a
+        cap; :meth:`node` takes it as an input instead.
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -3492,7 +3501,8 @@ class TriskQ(BilinearOperator):
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
                  weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2,
                  bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None,
-                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU, depth_ratio: float = 0.0,
+                 mass: Form | None = None):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3503,12 +3513,15 @@ class TriskQ(BilinearOperator):
         self.bound = bound
         self._velocity = velocity
         self._flux = flux
+        self.depth_ratio = depth_ratio
+        self._mass = mass
         self._star = star
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
                                   [r._impl for r in (open or [])], weno_upwind.value, centered_order,
-                                  _edge_bound(bound), flux._impl if flux is not None else None, weno_weights.value)
+                                  _edge_bound(bound), flux._impl if flux is not None else None, weno_weights.value,
+                                  depth_ratio, mass._impl if mass is not None else None)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -3517,9 +3530,9 @@ class TriskQ(BilinearOperator):
         return qe
 
     def linearization(self, q: Form, F: Form) -> LinearOperator:
-        """``p -> Q(p) F`` with the WENO weights and the blends of the bound frozen at ``q``.
+        """``p -> Q(p) F`` with the WENO weights, the blends of the bound and the factors of the cap frozen at ``q``.
 
-        ``fix_right(F)`` for the centered and APVM edge values without a bound.
+        ``fix_right(F)`` for the centered and APVM edge values without a bound and a cap.
         """
         return _Wrapped(self.left, self.range, _core.trisk_q_linearization(self._impl, q._impl, F._impl))
 
@@ -3528,12 +3541,12 @@ class TriskQ(BilinearOperator):
 
         Mirror of :cpp:func:`declib::TriskQ::exact_jacobian_left`. For the WENO edge values the
         nonlinear weights are differentiated (the velocity is held); for the centered and APVM edge values it is :meth:`linearization`.
-        With a bound the derivative is piecewise: use :meth:`piecewise_jacobian_left`.
+        With a bound or a cap the derivative is piecewise: use :meth:`piecewise_jacobian_left`.
         """
         return _Wrapped(self.left, self.range, _core.trisk_q_exact_jacobian_left(self._impl, q._impl, F._impl))
 
     def piecewise_jacobian_left(self, q: Form, F: Form) -> LinearOperator:
-        """``p -> d/dq (Q(q) F) p``: :meth:`exact_jacobian_left`, or with a bound that of the active branch."""
+        """``p -> d/dq (Q(q) F) p``: :meth:`exact_jacobian_left`, or with a bound or a cap that of the active branch."""
         return _Wrapped(self.left, self.range, _core.trisk_q_piecewise_jacobian_left(self._impl, q._impl, F._impl))
 
     def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
@@ -3544,7 +3557,15 @@ class TriskQ(BilinearOperator):
         impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
         return None if impl is None else _Wrapped(self.range, self.range, impl)
 
-    def node(self, q, F, u):
+    def mass_derivative(self, q: Form, F: Form) -> LinearOperator | None:
+        """The derivative of ``Q(q) F`` in the ``mass`` of the cap at a fixed ``q``, of the active branch.
+
+        ``None`` without a cap.
+        """
+        impl = _core.trisk_q_mass_derivative(self._impl, q._impl, F._impl)
+        return None if impl is None else _Wrapped(self._mass.space, self.range, impl)
+
+    def node(self, q, F, u, h=None):
         """``Q(q; u) F`` as a node of expression graphs, with the velocity ``u`` as an input.
 
         Mirror of :cpp:func:`declib::TriskQ::node` with this operator's options (its ``velocity`` is not
@@ -3553,13 +3574,17 @@ class TriskQ(BilinearOperator):
         are differentiated, :meth:`exact_jacobian_left`); in ``u``
         :meth:`velocity_derivative` for APVM and WENO with :attr:`QWenoUpwind.SMOOTH`, zero for WENO with
         :attr:`QWenoUpwind.SIGN` (derivatives of the active branch). With a bound its upwind sides come from
-        ``F``, and the derivatives in ``q`` and ``F`` are those of the active branch. With the compiled
-        evaluation the node runs as a generated kernel.
+        ``F``, and the derivatives in ``q`` and ``F`` are those of the active branch. With a cap
+        (``depth_ratio``) the mass ``h`` is the fourth input, and the derivatives in ``q`` and ``h`` are those of
+        the active branch. With the compiled evaluation the node runs as a generated kernel.
         """
         from declib.composed import Expr
 
-        impl = _core.trisk_q_node(self._impl, q._impl, F._impl, u._impl)
-        return Expr._make(impl, self.range, (self,) + q._refs + F._refs + u._refs)
+        if (h is None) != (self.depth_ratio == 0):
+            raise TypeError("the mass h is an input of the node with a cap by the depth, and only then")
+        impl = _core.trisk_q_node(self._impl, q._impl, F._impl, u._impl, h._impl if h is not None else None)
+        refs = (self,) + q._refs + F._refs + u._refs + (h._refs if h is not None else ())
+        return Expr._make(impl, self.range, refs)
 
 
 def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:

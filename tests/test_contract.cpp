@@ -426,6 +426,54 @@ TEST(Contract, TriskEdgeBounds)
         }
 }
 
+TEST(Contract, TriskDepthCap)
+{
+    // TriskQ with its coefficients capped by the depth, on a layer whose depth varies by a factor of 1000: as
+    // TriskEdgeBounds, for every wall rule, and the derivatives in the mass.
+    for (const auto& m : mappings)
+        for (const bool periodic : {true, false}) {
+            const auto M = test::make_manifold(2, 12, periodic, m, 1, PETSC_COMM_WORLD, 3);
+            const auto S1 = M->space(1, Orientation::Straight), T1 = M->space(1, Orientation::Twisted);
+            const auto T0 = M->space(0, Orientation::Twisted), T2 = M->space(2, Orientation::Twisted);
+            const Form q = test::random_form(T0), F = test::random_form(T1), vel = test::random_form(S1);
+            Form h = test::random_form(T2);
+            VecAbs(h.global_vec());
+            VecPow(h.global_vec(), 4);
+            VecShift(h.global_vec(), 1e-3);
+            for (const QWallRule rule : {QWallRule::BoundaryData, QWallRule::LoopMean, QWallRule::Plain}) {
+                if (periodic && rule != QWallRule::Plain) continue;
+                for (const QEdgeReconstruction e : {QEdgeReconstruction::Centered, QEdgeReconstruction::Weno}) {
+                    TriskQOptions o;
+                    o.wall_rule = rule;
+                    o.edge = e;
+                    o.weno_order = 3;
+                    o.weno_upwind = QWenoUpwind::Smooth;
+                    o.velocity = &vel;
+                    o.flux = &F;
+                    o.mass = &h;
+                    o.depth_ratio = 2;
+                    if (rule == QWallRule::Plain && e == QEdgeReconstruction::Centered) o.bound = EdgeBound::Local;
+                    const std::string what = " rule " + std::to_string(static_cast<int>(rule)) +
+                                             (e == QEdgeReconstruction::Weno ? " weno" : " centered");
+                    const auto Q = TriskQ::create(T1, o);
+                    test::check_bilinear_contract(Q, q, F, label(2, m, periodic, "capped trisk Q" + what));
+                    check_linear_contract(Q->linearization(q, F), label(2, m, periodic, "capped Q linearization" + what));
+                    check_linear_contract(Q->mass_derivative(q, F), label(2, m, periodic, "capped Q mass derivative" + what));
+                    const auto N = TriskQ::node(T1, o);
+                    const std::vector<const Form*> x = {&q, &F, &vel, &h};
+                    for (int k = 0; k < 4; ++k) {
+                        check_linear_contract(N->piecewise_derivative(k, x),
+                                              label(2, m, periodic, "capped Q node" + what + " input " + std::to_string(k)));
+                        if (N->has_approximate_derivative(k))
+                            check_linear_contract(N->approximate_derivative(k, x),
+                                                  label(2, m, periodic, "capped Q node" + what + " frozen, input " + std::to_string(k)));
+                    }
+                    test::check_second_derivatives(*N, x, label(2, m, periodic, "capped Q node" + what));
+                }
+            }
+        }
+}
+
 TEST(Contract, TriskClosureNodes)
 {
     // The closures as graph nodes, with a closed box and with an open face: the derivatives in every input.
