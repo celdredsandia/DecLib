@@ -1995,6 +1995,9 @@ PYBIND11_MODULE(_core, m)
         .def("grid_sum", &Stencil::grid_sum)
         .def("grid_max", &Stencil::grid_max)
         .def("grid_min", &Stencil::grid_min)
+        .def("write_data", [](Stencil& s, int axis, bool high, unsigned stratum, const StencilValue& v, int component) {
+            s.write_data(axis, high ? Side::High : Side::Low, stratum, v, component);
+        })
         .def("assign", &Stencil::assign);
     m.def("stencil_operator", [](const std::vector<PySpace>& inputs, const PySpace& range, py::function definition,
                                  const std::string& name, const std::vector<PyForm>& coefficients,
@@ -2054,6 +2057,7 @@ PYBIND11_MODULE(_core, m)
         .def("has_exact_derivative", [](const PyStencilOp& S, int s) { return S.p->has_exact_derivative(s); })
         .def("has_dense_derivative", [](const PyStencilOp& S, int s) { return S.p->has_dense_derivative(s); })
         .def("reads_data", [](const PyStencilOp& S, int s) { return S.p->reads_data(s); })
+        .def("writes_data", [](const PyStencilOp& S) { return S.p->writes_data(); })
         .def("evaluation", [](const PyStencilOp& S) {
             return std::string(S.p->evaluation() == Evaluation::Compiled ? "compiled" : "pernode");
         })

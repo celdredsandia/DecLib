@@ -621,7 +621,14 @@ void evaluate(const Program& p, const std::vector<const Form*>& args, const std:
                       }};
             if (outside)
                 item.wanted = [&](int ii, int jj, int kk) {
-                    return outside_domain(dim, osize, oper, st.stratum, {ii, jj, kk});
+                    const std::array<int, 3> at{ii, jj, kk};
+                    if (!outside_domain(dim, osize, oper, st.stratum, at)) return false;
+                    if (!out.outside_faces) return true;
+                    // Beyond one wall only: the statements may read past the ghost layers from the corner cells.
+                    int walls = 0;
+                    for (std::size_t a = 0; a < static_cast<std::size_t>(dim); ++a)
+                        walls += !oper[a] && (at[a] < 0 || at[a] > osize[a] - (((st.stratum >> a) & 1u) ? 1 : 0));
+                    return walls == 1;
                 };
             else if (ext_bd)
                 item.wanted = [&](int ii, int jj, int kk) {

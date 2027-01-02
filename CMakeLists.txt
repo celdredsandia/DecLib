@@ -160,6 +160,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/ratio_limiter.cpp
     src/operators/rate_limiter.cpp
     src/operators/wall_flux.cpp
+    src/operators/cut_cell_closure.cpp
     src/operators/cut_cell_limits.cpp
     src/operators/pointwise.cpp
     src/operators/point_function.cpp

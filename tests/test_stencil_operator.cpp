@@ -3,7 +3,7 @@
 // the derivatives, transposes and second derivatives derived from the statements (contract, Taylor and
 // adjoint tests), their matrices against the matrix-free action on every column, the structure read off the statements (linearity, dependence, piecewise inputs), reads
 // beyond walls, the operator as a node of composed graphs, functions called at each point against the same
-// operator written as statements, domains of definition, natural boundary data and exterior values, tables,
+// operator written as statements, domains of definition, natural boundary data read and written, exterior values, tables,
 // linear combinations and reductions over the grid, and refusals.
 #include <atomic>
 #include <cmath>
@@ -900,6 +900,110 @@ TEST(StencilOperator, ReadsNaturalBoundaryData)
         }
 }
 
+TEST(StencilOperator, WritesNaturalBoundaryData)
+{
+    // Every wall gets the data of a second input: the result is the first input with those data, the elements beyond
+    // two walls included, which are derived as Form::set_boundary_values() derives them. Then data that depend on the
+    // values next to the wall and on the data of an input: the transposes with the data part of the covector, the
+    // second derivatives, and a graph whose exterior derivative reads what the operator writes.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, layout);
+            for (int k = 0; k < n; ++k) {
+                const auto V = M->space(k, Orientation::Twisted);
+                const auto copy = [](Stencil& s) {
+                    for (unsigned m : s.range_strata()) {
+                        s.assign(m, s.read(0, m));
+                        for (int a = 0; a < s.dimension(); ++a)
+                            for (Side side : {Side::Low, Side::High})
+                                if ((m >> a) & 1u) s.write_data(a, side, m, s.read(1, m, {0, 0, 0}, 0, Beyond::NaturalData));
+                    }
+                };
+                const auto closure = [](Stencil& s) {
+                    for (unsigned m : s.range_strata()) {
+                        const auto x = s.read(0, m);
+                        s.assign(m, x + 0.1 * x * s.read(1, m));
+                        for (int a = 0; a < s.dimension(); ++a)
+                            if ((m >> a) & 1u) {
+                                s.write_data(a, Side::Low, m,
+                                             stencil_math::exp(0.3 * s.read(0, m, unit(a))) *
+                                                 s.read(1, m, {0, 0, 0}, 0, Beyond::NaturalData));
+                                std::array<int, 3> back{0, 0, 0};
+                                back[static_cast<std::size_t>(a)] = -1;
+                                const auto inner = s.read(0, m, back);
+                                s.write_data(a, Side::High, m, 2.0 - inner * inner + s.read(1, m, back));
+                            }
+                    }
+                };
+                Form x = test::random_form(V), g = test::random_form(V);
+                const bool data = test::detail::give_natural_data(g, 0.3);
+                EXPECT_EQ(data, !periodic);
+                Form want = x.copy();
+                if (data) want.copy_boundary_values_from(g);
+                for (Evaluation e : evaluations) {
+                    SCOPED_TRACE(label(n, periodic, layout, std::to_string(k) + "-forms, " + evaluation_name(e)));
+                    const auto S = StencilOperator::create({V, V}, V, copy, "with data", {}, with(e));
+                    EXPECT_EQ(S->writes_data(), !periodic);
+                    EXPECT_EQ(S->injects_data(1), !periodic);
+                    EXPECT_FALSE(S->injects_data(0));
+                    EXPECT_TRUE(S->is_linear());
+                    Form y = V->zeros();
+                    S->apply({&x, &g}, y);
+                    EXPECT_EQ(y.has_boundary_values(), !periodic);
+                    EXPECT_LT(test::detail::full_norm(test::detail::full_diff(y, want)), 1e-13);
+
+                    const auto C = StencilOperator::create({V, V}, V, closure, "closure", {}, with(e));
+                    EXPECT_EQ(C->is_linear_in(0), periodic); // the data on the high sides are not
+                    EXPECT_EQ(C->reads_data(1), !periodic);
+                    EXPECT_FALSE(C->reads_data(0));
+                    for (int s = 0; s < 2; ++s) {
+                        const OpPtr D = C->derivative(s, {&x, &g});
+                        EXPECT_EQ(D->writes_boundary_data(), !periodic);
+                        test::check_linear_contract(D, "derivative in input " + std::to_string(s), contract(e));
+                    }
+                    // Derivatives of the data by differences, the second derivatives against those of the first.
+                    const Real h = 1e-5;
+                    const Form v = test::random_form(V), u = test::random_form(V);
+                    Form xp = x.copy(), xm = x.copy();
+                    xp.axpy(h, v);
+                    xm.axpy(-h, v);
+                    Form up = V->zeros(), um = V->zeros();
+                    const auto differ = [&](const Form& exact) {
+                        up.axpy(-1, um);
+                        up.add_data(-1, um);
+                        up.scale(1 / (2 * h));
+                        up.scale_data(1 / (2 * h));
+                        return test::detail::full_norm(test::detail::full_diff(up, exact));
+                    };
+                    C->apply({&xp, &g}, up);
+                    C->apply({&xm, &g}, um);
+                    C->derivative(0, {&x, &g})->apply(v, y);
+                    EXPECT_LT(differ(y), 1e-8);
+                    C->derivative(0, {&xp, &g})->apply(u, up);
+                    C->derivative(0, {&xm, &g})->apply(u, um);
+                    C->apply_second_derivative(0, 0, {&x, &g}, v, u, y);
+                    EXPECT_LT(differ(y), 1e-8);
+                    Form w = test::random_form(V), z = V->zeros();
+                    test::detail::give_natural_data(w, 1.1);
+                    C->apply_second_derivative_transpose(0, 0, {&x, &g}, v, w, z);
+                    EXPECT_NEAR(PetscRealPart(test::detail::full_dot(y, w)), PetscRealPart(test::detail::full_dot(u, z)), 1e-11);
+
+                    // Through a graph.
+                    const auto d = ExteriorDerivative::create(V);
+                    const Expr X = Expr::argument(V, "x");
+                    const auto G = ComposedOperator::create((*d)((*C)({X, Expr::parameter(g)})), {X}, "G", with(e));
+                    Form r = d->range()->zeros();
+                    C->apply({&x, &g}, y);
+                    EXPECT_LT(test::diff_max((*G->as_nonlinear())(x), (*d)(y)), 1e-12);
+                    test::check_nonlinear_contract(*G->as_nonlinear(), x, "graph", contract(e));
+                    // The product of the two operators, whose matrices leave the data between them out.
+                    if (e == Evaluation::PerNode)
+                        test::check_linear_contract(d * C->derivative(0, {&x, &g}), "product", contract(e));
+                }
+            }
+        }
+}
+
 TEST(StencilOperator, ReadsExteriorValues)
 {
     // A product of a cell value with the next one along each axis, which beyond a wall is the exterior value of
@@ -1200,6 +1304,26 @@ TEST(StencilOperator, Refusals)
     EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, s.table(0, {1, 2, 3})); }), TypeError);
     EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, s.table(2, {1, 2, 3, 4})); }), TypeError);
     EXPECT_THROW((void)make([](Stencil& s) { s.assign(1, s.combine({{1, 2}}, {s.read(0, 0)})[0]); }), TypeError);
+    // Boundary data of a form on the primal complex; on the dual one, along a missing axis, on a stratum that the
+    // range does not have or that does not extend along the axis, twice, and from exterior values.
+    const auto T = M->space(0, Orientation::Twisted);
+    auto data = [&](StencilOperator::Definition def) {
+        return StencilOperator::create({T}, T, std::move(def), "bad", {}, opts);
+    };
+    EXPECT_THROW((void)make([](Stencil& s) { s.write_data(0, Side::Low, 1, s.read(0, 0)); }), TypeError);
+    EXPECT_THROW((void)data([](Stencil& s) { s.write_data(2, Side::Low, 3, s.read(0, 3)); }), TypeError);
+    EXPECT_THROW((void)data([](Stencil& s) { s.write_data(0, Side::Low, 1, s.read(0, 3)); }), TypeError);
+    EXPECT_THROW((void)data([](Stencil& s) { s.write_data(0, Side::Low, 3, s.read(0, 3), 1); }), TypeError);
+    EXPECT_THROW((void)data([](Stencil& s) { s.write_data(0, Side::Low, 3, s.exterior(0, 3)); }), TypeError);
+    EXPECT_THROW((void)data([](Stencil& s) {
+                     s.write_data(0, Side::Low, 3, s.read(0, 3, {1, 0, 0}));
+                     s.write_data(0, Side::Low, 3, s.read(0, 3, {1, 0, 0}));
+                 }),
+                 TypeError);
+    const auto U = M->space(1, Orientation::Twisted);
+    EXPECT_THROW((void)StencilOperator::create(
+                     {T}, U, [](Stencil& s) { s.write_data(1, Side::High, 1, s.read(0, 3)); }, "bad", {}, opts),
+                 TypeError);
     // Inputs on another mesh; a missing definition.
     EXPECT_THROW((void)StencilOperator::create({M2->space(0, Orientation::Straight)}, W, d0, "bad", {}, opts),
                  TypeError);

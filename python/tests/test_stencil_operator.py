@@ -135,6 +135,25 @@ def test_boundary_data_tables_and_sums(evaluation):
     with pytest.raises(ValueError):
         dl.StencilOperator([T0], T1, lambda s: s.assign(0, s.read(0, 1, beyond="wall")))
 
+    # The same data written by an operator: from another form on the high side, a number on the low one.
+    def with_data(s):
+        s.assign(1, s.read(0, 1))
+        s.write_data(0, dl.Side.LOW, 1, 0.7)
+        s.write_data(0, dl.Side.HIGH, 1, s.read(0, 1, (-1,)) * s.read(1, 1, beyond="natural"))
+
+    W = dl.StencilOperator([T0, T0], T0, with_data, evaluation=evaluation)
+    assert W.writes_data and not S.writes_data and W.reads_data(1) and not W.reads_data(0)
+    c = T0.zeros()
+    c.vec.set(3.0)
+    y = W(c, x)
+    assert max_diff(y, c) < 1e-14 and y.has_boundary_values
+    assert d(y).vec.sum() == pytest.approx(0.7 * 3 - 0.7, abs=1e-12)  # the values at the ends
+    check_linear(W.derivative(0, x, x))
+    X = dl.Expr.argument(T0, "x")
+    check_linear(dl.ComposedOperator(d(W(X, dl.Expr.parameter(x))), [X]).jacobian(x))
+    with pytest.raises(TypeError):
+        dl.StencilOperator([T0], T1, lambda s: s.write_data(0, dl.Side.LOW, 0, 1.0), evaluation=evaluation)
+
     # Exterior values: ones inside, threes outside.
     def neighbour(s):
         s.assign(1, st.select(s.has_exterior(0) - 0.5, s.read(0, 1, (1,)) + s.exterior(0, 1, (1,)), 2 * s.read(0, 1)))

@@ -15,6 +15,7 @@
 
 #include "operator_contract.hpp"
 #include "mapped_common.hpp"
+#include "recon_spec.hpp"
 
 #include "declib/core/linked_kernels.hpp"
 #include "declib/forms/multi_form.hpp"
@@ -3830,6 +3831,56 @@ TEST(Kernels, StepsThatReadDataJoinTheirKernel)
                 const Form a = (*Jc)(dx), b = (*Jr)(dx);
                 EXPECT_LE(test::diff_max(a, b), tol * std::max<Real>(1, b.norm_max())) << what << ", jacobian";
             }
+}
+
+TEST(Kernels, ExteriorValuesInTheGhostLayersTakeStoredValues)
+{
+    // The derivatives of the transport of a 0-form in its inflow data: exterior values on every ghost layer, written
+    // from traces that extrapolate the data beside their point. A rank whose outermost ghost layer lies at the wall
+    // (4 cells and 4 ghost layers per rank on 4 ranks) cannot compute these traces there: they are stored first.
+    const auto M = test::make_manifold(1, 16, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto V = M->space(0, Orientation::Straight);
+    const Form X = positive_form(M->space(0, Orientation::Twisted));
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
+    o.bound = FaceBound::Monotone;
+    o.velocity_order = 4;
+    const auto data = [&](Real p, Real q) {
+        Form f = argument_form(V, p);
+        f.set_exterior_values(
+            [q](std::span<const Real> at, std::span<Scalar> v) {
+                v[0] = 1 + 0.3 * std::sin(2 * test::pi * (at[0] + q));
+            },
+            test::components_kind(*V));
+        return f;
+    };
+    const Form x = argument_form(V, 0.3), e = data(0.8, 1.1), dx = argument_form(V, 0.5), de = data(1.7, 0.6);
+    const Form w = argument_form(V, 1.3), dw = argument_form(V, 2.1);
+    const auto values = [&](const char* evaluation) {
+        // The operator evaluates its own statements as graphs do.
+        const PetscOption kernels("-declib_kernels", evaluation);
+        const auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
+        const auto arg = [&](const char* name) { return Expr::argument(V, name); };
+        const Expr ax = arg("x"), ae = arg("e"), aw = arg("w"), adx = arg("dx"), ade = arg("de"), adw = arg("dw");
+        const Expr y = (*L)(with_exterior_values(ax, ae));
+        const std::vector<std::pair<Expr, Expr>> along{{ax, adx}, {ae, ade}};
+        std::vector<Expr> out{tangent(y, along, Linearization::Piecewise)};
+        for (const Expr& z : adjoint(y, aw, {ax, ae}, Linearization::Piecewise))
+            out.push_back(tangent(z, {{ax, adx}, {ae, ade}, {aw, adw}}, Linearization::Piecewise));
+        const auto G = ComposedOperator::create(out, {ax, ae, aw, adx, ade, adw}, "inflow");
+        std::vector<Form> r;
+        std::vector<Form*> rp;
+        for (int i = 0; i < G->num_outputs(); ++i) r.push_back(G->range(i)->zeros());
+        for (Form& f : r) rp.push_back(&f);
+        G->apply({&x, &e, &w, &dx, &de, &dw}, rp);
+        return r;
+    };
+    const std::vector<Form> R = values("pernode"), C = values("compiled");
+    for (std::size_t i = 0; i < R.size(); ++i) {
+        const Real scale = test::detail::full_norm(R[i]);
+        EXPECT_GT(scale, 0) << "output " << i;
+        EXPECT_LE(test::detail::full_norm(test::detail::full_diff(C[i], R[i])), 1e-11 * scale) << "output " << i;
+    }
 }
 
 TEST(Kernels, StepsWithReductionsJoinAGroup)

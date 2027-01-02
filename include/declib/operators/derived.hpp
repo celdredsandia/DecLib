@@ -831,7 +831,11 @@ private:
     mutable PetscObjectState velocity_seen_ = -1;
     SpacePtr space_;
     std::shared_ptr<const InteriorScheme> scheme_;
+    // The graph for the data that alpha has, and the Jacobian that follows alpha to it.
+    [[nodiscard]] const ComposedOperator& graph(const Form& alpha) const noexcept;
+    [[nodiscard]] OpPtr jacobian_of(const Form& alpha, Linearization rule) const;
     std::shared_ptr<const ComposedOperator> G_;
+    std::shared_ptr<const ComposedOperator> without_data_; // G_ without the terms of cut cells that read exterior values
     bool needs_derivative_ = false; // k < n: the i_X d term
     std::shared_ptr<Form> dref_;    // d alpha_ref, with a reference state and k < n
     std::function<void(const Form&, Form&)> dref_from_; // d with the exterior values of its result
