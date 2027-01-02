@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <functional>
 #include <map>
 #include <set>
@@ -20,6 +21,7 @@
 #include "ir/evaluate.hpp"
 #include "ir/group.hpp"
 #include "ir/lower.hpp"
+#include "ir/member_data.hpp"
 #include "operators/composed_impl.hpp"
 #include "stag/global_index.hpp"
 
@@ -149,6 +151,70 @@ void add_entry_steps(Program& p)
     }
 }
 
+// The steps that read natural boundary data other steps compute read them from the statements that write them
+// (member_data.hpp): inline_values() takes the values of a step as zero outside the domain. False, with the reason,
+// where that is not possible.
+bool join_data(Program& p, std::string& why)
+{
+    MemberData data(p);
+    std::vector<bool> lowered;
+    for (const auto& s : p.steps()) lowered.push_back(s.lowered);
+    data.drop_unread(lowered, false);
+    for (std::size_t i = 0; i < p.steps().size(); ++i) {
+        std::set<int> fields;
+        for (int f : p.steps()[i].inputs)
+            if (p.field(f).role == Role::Value && p.field(f).written_outside && reads_data_of(p, p.steps()[i], f)) fields.insert(f);
+        if (fields.empty() || data.join(i, fields)) continue;
+        why = "node " + std::to_string(p.steps()[i].node) + " (" + p.steps()[i].name +
+              ") reads boundary data that another node computes in a way that the matrix cannot follow";
+        return false;
+    }
+    return true;
+}
+
+// Expression r, the value of a statement on `reader`, with the reads beyond the ghost layers that hold only where a cell
+// beyond a wall is read cut off at the ghosted box: the point and the cell read are then on the rank at that wall, if it
+// has as many cells. (The last vertex reads for the cell beyond it, and that one for its neighbours, which exist beside
+// other cells beyond the wall only.)
+Ref cut_at_walls(Program& p, Ref r, unsigned reader)
+{
+    constexpr unsigned somewhere = 8u;
+    std::map<unsigned, RefMemo> memo; // by the axis of the wall (bits; 0: in the domain; somewhere: beyond some wall)
+    const std::function<Ref(Ref, unsigned)> walk = [&](Ref x, unsigned wall) -> Ref {
+        const auto read = [&, wall](const Access& a) -> Ref {
+            const Ref v = p.read_like(a, a.field);
+            const Field& f = p.field(a.field);
+            if (wall == 0 || !(beyond_ghosts(f, a.offset) || beyond_last_ghosts(f, reader, a.offset))) return v;
+            for (int ax = 0; ax < p.dimension(); ++ax) {
+                Offset along{0, 0, 0};
+                along[static_cast<std::size_t>(ax)] = a.offset[static_cast<std::size_t>(ax)];
+                if (!beyond_ghosts(f, along)) continue;
+                if (!((wall >> ax) & 1u) || std::abs(along[static_cast<std::size_t>(ax)]) > wall_cells(f.dm, ax)) return v;
+            }
+            return p.guard(v, a.field, a.stratum, a.offset, guard_ghosted);
+        };
+        const auto guarded = [&, wall](const GuardSpec& c, Ref y) -> Ref {
+            unsigned next = wall;
+            if (c.axes & guard_outside) {
+                const unsigned out = ways_out(p.dimension(), periodic_axes(p.field(c.field).dm), c.stratum, reader, c.offset);
+                next = std::popcount(out) == 1 ? out : somewhere;
+            }
+            return p.guard(walk(y, next), c.field, c.stratum, c.offset, c.axes);
+        };
+        return rewritten(p, x, read, [](Ref y) { return y; }, guarded, memo[wall]);
+    };
+    return walk(r, 0);
+}
+
+// Whether the partial d counts only where the point that `a` reads lies outside the domain, which has no column.
+bool beyond_walls(const Program& p, Ref d, const Access& a)
+{
+    const Node& n = p.node(d);
+    if (n.op != Op::Guard) return false;
+    const GuardSpec& g = p.guards()[static_cast<std::size_t>(n.index)];
+    return (g.axes & guard_outside) != 0 && g.stratum == a.stratum && g.offset == a.offset;
+}
+
 } // namespace
 
 long generated_assemblies() { return generated.load(); }
@@ -193,6 +259,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         why = "the output or the argument is a form on the boundary, whose entries are not numbered along the grid";
         return nullptr;
     }
+    if (!join_data(p, why)) return nullptr;
     const Field& Y = p.field(yf);
     const Field& X = p.field(xf);
     // The statements of the output, inlined: one expression per value.
@@ -229,7 +296,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
                         why = "node " + std::to_string(s.node) + " (" + s.name + ") has values only through stored temporaries";
                         return nullptr;
                     }
-                    value[{st.stratum, st.component}] = e;
+                    value[{st.stratum, st.component}] = cut_at_walls(p, e, st.stratum);
                 }
     } else {
         for (unsigned axes = 0; axes < 8; ++axes)
@@ -249,7 +316,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         for (std::size_t q = 0; q < sets.reads().size(); ++q) {
             const Access& a = sets.reads()[q];
             const Ref d = sets.partial(p, q);
-            if (d < 0) continue;
+            if (d < 0 || beyond_walls(p, d, a)) continue;
             r.terms.push_back(FillTerm{a, d});
             coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, d});
             // The column too: inlined exterior values may read farther than the statements they are read by.

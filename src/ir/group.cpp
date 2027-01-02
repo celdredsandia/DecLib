@@ -664,6 +664,21 @@ GroupPlan plan_groups(const Program& p, const std::vector<bool>& has_kernel, boo
                 }
         if (joins)
             for (const auto& t : st.statements) {
+                // It covers the whole ghosted box and reads at its point only: a value of the group that
+                // reads beside its point cannot be computed there on the outermost ghost layer.
+                if (t.region.kind != Region::Kind::Exterior || p.field(st.output).exterior_beside) continue;
+                const Reaches r = reach_of(p, t.value, t.stratum, reaches);
+                const auto beside = std::find_if(r.begin(), r.end(), [](const auto& kv) {
+                    return kv.second.lo != std::array<int, 3>{0, 0, 0} || kv.second.hi != std::array<int, 3>{0, 0, 0};
+                });
+                if (beside == r.end()) continue;
+                joins = false;
+                why = "it writes exterior values in the ghost layers from values of the group, which read " +
+                      p.field(beside->first).name + " beside their points";
+                break;
+            }
+        if (joins)
+            for (const auto& t : st.statements) {
                 // Beyond a wall next to the rank's own cells: along the wall it reads as far as from these.
                 if (t.region.kind != Region::Kind::Outside) continue;
                 Reaches r = reach_of(p, t.value, t.stratum, reaches);

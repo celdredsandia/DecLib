@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "declib/forms/boundary_condition.hpp"
 #include "declib/operators/composed.hpp"
 #include "declib/operators/point_function.hpp"
 #include "declib/operators/pointwise.hpp"
@@ -125,6 +126,7 @@ enum class Beyond {
  *
  * The definition assigns the value of every stratum (and component) of
  * the range at each element it owns; a stratum it does not assign is zero.
+ * With write_data() the result carries natural boundary data as well.
  */
 class Stencil {
 public:
@@ -230,6 +232,25 @@ public:
      */
     void assign(unsigned stratum, const StencilValue& value, int component = 0);
 
+    /**
+     * @brief The natural boundary data of the result at the wall on side @p side of axis @p axis: @p value on the
+     *        elements of @p stratum just beyond that wall.
+     *
+     * The point is the element beyond the wall, index \f$-1\f$ along @p axis on the low side and \f$N\f$ on the
+     * high side, so the element next to it in the domain is at offset \f$+1\f$ (low) or \f$-1\f$ (high) along
+     * @p axis, and Beyond::NaturalData reads the data of an input at offset 0. @p value is what Beyond::NaturalData
+     * gives for the result there: its integral over the cell in the wall. The result carries data as soon as
+     * the definition writes some; walls (and strata) it does not name get zero, and the elements beyond two walls
+     * are derived from the others, as Form::set_boundary_values() does. On a periodic axis there is no wall: the
+     * call does nothing.
+     *
+     * The derivatives carry the data: those of the result, and in their transposes the data part of the covector.
+     * @throws TypeError for a range without natural boundary data (hosted on the primal complex), a stratum or
+     *         component it does not have or one that does not extend along @p axis, a value of another Stencil or
+     *         one that reads exterior values, or a second value for the same elements.
+     */
+    void write_data(int axis, Side side, unsigned stratum, const StencilValue& value, int component = 0);
+
     /// @cond INTERNAL
     [[nodiscard]] ir::NodeBuilder& builder() noexcept { return b_; }
     [[nodiscard]] StencilValue wrap(int ref) { return StencilValue(this, ref); }
@@ -245,6 +266,12 @@ private:
     const std::vector<std::shared_ptr<const Form>>& coefficients_;
     std::vector<int> coefficient_fields_; // added on first use, -1 before
     std::vector<std::pair<unsigned, int>> assigned_;
+    struct Data {
+        int axis, side;
+        unsigned stratum;
+        int component, value;
+    };
+    std::vector<Data> data_;
 };
 
 /**
@@ -324,7 +351,11 @@ public:
     [[nodiscard]] bool has_dense_derivative(int s) const noexcept override;
     /// @brief True for an input whose natural boundary data or exterior values the statements read.
     [[nodiscard]] bool reads_data(int s) const noexcept override;
-    /// @brief True: the derivatives and their transposes carry the data the statements read.
+    /// @brief True when the statements write natural boundary data of the result (Stencil::write_data()).
+    [[nodiscard]] bool writes_data() const noexcept override { return writes_data_; }
+    /// @brief True for the inputs that the data of the result depend on.
+    [[nodiscard]] bool injects_data(int s) const noexcept override;
+    /// @brief True: the derivatives and their transposes carry the data the statements read and write.
     [[nodiscard]] bool has_data_derivative(int s) const noexcept override;
     /// @brief True for every pair of inputs with derivatives.
     [[nodiscard]] bool has_second_derivative(int s, int t) const noexcept override;
@@ -360,8 +391,8 @@ private:
     std::string name_;
     std::vector<std::shared_ptr<const Form>> coefficients_;
     friend class StencilDerivative;
-    std::vector<char> depends_, linear_, exact_, extremum_, dense_, natural_, exterior_;
-    bool linear_all_ = false, affine_all_ = false;
+    std::vector<char> depends_, linear_, exact_, extremum_, dense_, natural_, exterior_, injects_;
+    bool linear_all_ = false, affine_all_ = false, writes_data_ = false;
     std::unique_ptr<Graphs> graphs_;
 };
 

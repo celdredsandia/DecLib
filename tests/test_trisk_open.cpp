@@ -905,6 +905,20 @@ TEST(TriskClosureNodes, WallClosureNodesMatchTheClosure)
         std::vector<Form> W;
         W.push_back(with_data(G->range(0)));
         EXPECT_LT(graph_adjoint(*G, X, V, W), 1e-12) << "graph";
+        // The matrices of its blocks hold what d reads of the values that the closure writes on the walls.
+        std::vector<const Form*> at;
+        for (const Form& f : X) at.push_back(&f);
+        for (int j = 0; j < (open ? 5 : 2); ++j) {
+            const OpPtr J = G->jacobian(at, j, Linearization::Piecewise);
+            const Form v = test::random_form(G->domain(j));
+            Form Jv = G->range(0)->zeros();
+            J->apply(v, Jv);
+            Mat A = J->assemble(MATAIJ);
+            Form Av = G->range(0)->zeros();
+            ASSERT_EQ(MatMult(A, v.global_vec(), Av.global_vec()), PETSC_SUCCESS);
+            ASSERT_EQ(MatDestroy(&A), PETSC_SUCCESS);
+            EXPECT_LT(test::diff_max(Av, Jv), 1e-12 * std::max<Real>(1, Jv.norm_max())) << "matrix in input " << j;
+        }
     }
     // Closed walls only.
     const auto box = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m1, 1);

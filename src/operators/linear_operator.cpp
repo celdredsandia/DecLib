@@ -207,7 +207,8 @@ Form& fresh(std::unique_ptr<Form>& t, const SpacePtr& V)
 class Compose final : public LinearOperator,
                       public detail::Lowerable,
                       public detail::ReadsExterior,
-                      public detail::DerivesExterior {
+                      public detail::DerivesExterior,
+                      public detail::InjectsData {
 public:
     Compose(OpPtr A, OpPtr B) : A_(std::move(A)), B_(std::move(B))
     {
@@ -237,9 +238,18 @@ public:
     {
         return A_->has_data_transpose() && B_->has_data_transpose();
     }
-    OpPtr pairing_adjoint() const override { return B_->pairing_adjoint() * A_->pairing_adjoint(); }
+    OpPtr pairing_adjoint() const override
+    {
+        if (through_data()) return LinearOperator::pairing_adjoint();
+        return B_->pairing_adjoint() * A_->pairing_adjoint();
+    }
+    bool injects_data() const override
+    {
+        return detail::injects_data(*A_) || (through_data() && A_->writes_boundary_data());
+    }
     Mat assemble(MatType type) const override
     {
+        if (through_data()) return LinearOperator::assemble(type);
         if (B_->is_diagonal()) {
             MatHolder a(A_->assemble(type));
             VecHolder d;
@@ -263,6 +273,7 @@ public:
     void assemble_into(Mat M) const override
     {
         if (!M) throw Error(name() + ": assemble_into needs a matrix");
+        if (through_data()) return LinearOperator::assemble_into(M);
         const std::string type_name = type_of(M);
         const MatType type = type_name.c_str();
         if (B_->is_diagonal()) {
@@ -310,6 +321,7 @@ public:
     }
     Mat assemble_transpose(MatType type) const override
     {
+        if (through_data()) return LinearOperator::assemble_transpose(type);
         // (A B)^T = B^T A^T, from the transposes of the factors.
         MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type)),
             e(detail::exterior_product(*A_, *B_, type));
@@ -364,6 +376,9 @@ public:
     }
 
 private:
+    // Whether A reads boundary data that B derives from the values of its input.
+    bool through_data() const { return A_->reads_boundary_data() && detail::injects_data(*B_); }
+
     OpPtr A_, B_;
     mutable std::unique_ptr<ProductCache> cache_;
     mutable std::size_t symbolic_count_ = 0;
@@ -371,8 +386,12 @@ private:
 };
 
 // a A + b B
-class Combination final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
+class Combination final : public LinearOperator,
+                          public detail::Lowerable,
+                          public detail::ReadsExterior,
+                          public detail::InjectsData {
 public:
+    bool injects_data() const override { return detail::injects_data(*A_) || detail::injects_data(*B_); }
     Combination(Scalar a, OpPtr A, Scalar b, OpPtr B) : a_(a), b_(b), A_(std::move(A)), B_(std::move(B))
     {
         require_same(*A_->domain(), *B_->domain(), "operator sum (domains)");
@@ -507,8 +526,12 @@ private:
     mutable std::unique_ptr<Form> tmp_range_, tmp_domain_;  // B x with its data, and B^T y
 };
 
-class Scaled final : public LinearOperator, public detail::Lowerable, public detail::ReadsExterior {
+class Scaled final : public LinearOperator,
+                     public detail::Lowerable,
+                     public detail::ReadsExterior,
+                     public detail::InjectsData {
 public:
+    bool injects_data() const override { return detail::injects_data(*A_); }
     Scaled(Scalar a, OpPtr A) : a_(a), A_(std::move(A)) {}
     const SpacePtr& domain() const noexcept override { return A_->domain(); }
     const SpacePtr& range() const noexcept override { return A_->range(); }

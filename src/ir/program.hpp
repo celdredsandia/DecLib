@@ -255,7 +255,8 @@ inline constexpr unsigned guard_owned = 8u;
 // GuardSpec::axes bit: the point must also lie in the rank's ghosted box (of the field the guard names).
 // For a read that reaches beyond the ghost layers with a weight that is zero wherever the point is outside
 // the box (the wide closure rows at walls, whose columns the lowering checked against the ranks' boxes),
-// and for reads of statements outside the domain. Such a statement has no gather-form adjoint.
+// and for reads of statements outside the domain. A statement in the domain with such reads has no gather-form
+// adjoint.
 inline constexpr unsigned guard_ghosted = 16u;
 // GuardSpec::axes bit: the opposite, the point must lie outside the domain (beyond the wall of some
 // non-periodic axis), where a statement on Region::Kind::Outside writes. With guard_owned, next to the cells
