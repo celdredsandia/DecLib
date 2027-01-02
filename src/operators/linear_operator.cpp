@@ -1369,7 +1369,8 @@ OpPtr inverse(OpPtr A, KSPOptions options)
 
 namespace {
 
-class Diagonal final : public LinearOperator {
+// It owns its entries, which do not change, so a composite with a frozen extrusion keeps the derivatives of that one.
+class Diagonal final : public LinearOperator, public detail::FixedLinear {
 public:
     explicit Diagonal(Form d) : d_(std::move(d)) {}
     const SpacePtr& domain() const noexcept override { return d_.space_ptr(); }
