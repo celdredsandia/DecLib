@@ -97,8 +97,9 @@ def test_neighbourhood_names_and_volume_refusals():
         assert make(volume=True).volume
         with pytest.raises(TypeError):
             make(volume=True, carrier=rho)
+        assert make(volume=True, reference=rho).reference is rho
         with pytest.raises(TypeError):
-            make(volume=True, reference=rho)
+            make(volume=True, reference=rho, reference_carrier=rho)
     with pytest.raises(TypeError):
         dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(), volume=True)
 
@@ -241,6 +242,40 @@ def test_upwind_product_correction_is_limited(volume):
     assert smallest(free)[1] < -1e-5
     assert not L.has_exact_jacobian
     check_nonlinear(L, a)
+
+
+@pytest.mark.parametrize("bounds", [dl.RatioBounds.LOCAL, dl.RatioBounds.SMOOTH_EXTREMA])
+def test_volume_with_a_reference(bounds):
+    # The depth of a lake over two slopes: at rest it has the face values of the reference, and a dam break on it makes no
+    # new extrema beyond the neighbours' range, nor negative depths.
+    M, V, X = setup()
+    n = V.global_size
+    x = (np.arange(n) + 0.5) / n
+    bottom = 0.3 + 0.2 * np.abs(2 * x - 1)  # the depth of the reference, with extrema at two faces
+    ref = step_form(V, bottom)
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO5, ratio_bounds=bounds, ratio_relaxation=1.0)
+    ip = dl.InteriorProduct(X.space, V, scheme, volume=True, lower=0.0, reference=ref)
+    free = dl.InteriorProduct(X.space, V, scheme, reference=ref)
+    L = dl.LieDerivative(X, V, scheme, volume=True, lower=0.0, reference=ref)
+    lake = step_form(V, bottom + 0.1)
+    # (The strict bounds act at the two extrema.)
+    difference = np.abs(gather(ip(X, lake)) - gather(free(X, lake)))
+    assert np.sort(difference)[:int(0.7 * n)].max() < 1e-14
+    h = step_form(V, np.where((x > 0.2) & (x < 0.5), bottom + 0.4, 1e-6))
+    rate = V.zeros()
+    dt = 0.5 / n
+    for _ in range(40):
+        before = gather(h) * n
+        L.apply(h, rate)
+        h.axpy(-dt, rate)
+        after = gather(h) * n
+        around = [np.roll(before, s) for s in (-1, 0, 1)]
+        if bounds == dl.RatioBounds.LOCAL:
+            assert (after - np.max(around, axis=0)).max() < 1e-13
+            assert (np.min(around, axis=0) - after).max() < 1e-13
+        assert after.min() > -1e-14
+    assert not L.has_exact_jacobian
+    check_nonlinear(L, h)
 
 
 def zero_form(V, f):

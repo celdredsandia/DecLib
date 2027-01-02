@@ -1812,7 +1812,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                                                 cut && !options_.reference.form ? MixingRatio{} : options_.mixing_ratio,
                                                 options_.reference);
         // (The bounds of a mixing ratio limit an upwind scheme's product correction.)
-        picard = picard || (options_.mixing_ratio.active() && !options_.reference.form && !ik->linear_in_form());
+        picard = picard || (options_.mixing_ratio.active() && (!options_.reference.form || options_.mixing_ratio.volume_form) &&
+                            !ik->linear_in_form());
         const OpPtr d = derivative(ik->range());
         if (limits_cut_cells())
             L = limited_divergence(x, alpha, picard);
@@ -1980,9 +1981,9 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
                             to_string(space->type()));
         if (ref->has_boundary_values())
             throw TypeError("LieDerivative: a reference state with natural boundary data is not supported");
-        if (options.mixing_ratio.volume_form)
+        if (options.mixing_ratio.volume_form && options.reference.carrier)
             throw TypeError("LieDerivative: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) "
-                            "with a reference state is not implemented yet");
+                            "bounds the density itself: it takes an offset reference (no ReferenceState::carrier)");
         if (options.mixing_ratio.carrier && !options.reference.carrier)
             throw TypeError("LieDerivative: a mixing ratio with an offset reference is not supported; set "
                             "ReferenceState::carrier for a ratio reference");

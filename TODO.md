@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
 | [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 16 | 11 | 13 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 15 | 10 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -450,11 +450,6 @@ WENO5 measures fifth order for every degree in
   falls back to fourth order), and with face bounds (off: clipping its
   terms near vacuum broke the mixing-ratio cell bounds; a bound-preserving
   way to limit terms two cells away is open).
-- **New: the volume form as a carrier with a reference state.**
-  `MixingRatio::volume()` with a `ReferenceState` throws: local bounds of a
-  total density whose deviation is reconstructed (a lake at rest over
-  topography). Done when: it keeps the bounds and the rest state, with the
-  derivatives of the active branch.
 - **New: a wider neighbourhood for the bounds of 0-forms.** The bound of
   `FaceBound::Monotone` works axis by axis and admits only the upwind
   neighbour of each, which costs a third of the L1 error of WENO5 on shapes

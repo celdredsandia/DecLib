@@ -2417,7 +2417,8 @@ class InteriorProduct(BilinearOperator):
     volume : bool
         The volume form as the carrier (:cpp:func:`declib::MixingRatio::volume`), instead of a
         ``carrier``: the ratio is the density of the form itself, which the scheme's
-        :class:`RatioBounds` then keep in the range of its neighbours. Not with a ``reference``.
+        :class:`RatioBounds` then keep in the range of its neighbours. With a ``reference`` (and no
+        ``reference_carrier``) the deviation from it is reconstructed and the whole density bounded.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
@@ -4168,7 +4169,7 @@ class LieDerivative(NonlinearOperator):
         One kernel pass for an offset reference on scalar :math:`n`-forms, as for :class:`InteriorProduct`.
     volume : bool
         The volume form as the carrier, as for :class:`InteriorProduct`: local bounds of the density
-        :math:`L_X` transports. Not with a ``carrier``, ``density`` or ``reference``.
+        :math:`L_X` transports. Not with a ``carrier`` or ``density``.
     flux_limiter : ~declib.limiters.LimitedFlux, optional
         Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
         step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds

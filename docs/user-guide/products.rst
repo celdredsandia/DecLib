@@ -2368,7 +2368,9 @@ reconstruction. ``lower`` and ``upper`` add global bounds of
 ``ExtrusionOptions::geometric_carrier``: physical densities moved by the
 physical flux. At velocity order 6 the product correction is that of order 4,
 as with a face bound. Of the upwind reconstruction only that correction is
-limited: its face values keep the bounds by themselves. Not with a reference state (``TypeError``).
+limited: its face values keep the bounds by themselves. With an offset
+reference the deviation is reconstructed and the whole density bounded
+(`Limiters with a reference`_).
 Densities on the dual complex of a bounded grid: :ref:`Cells cut by walls
 <bounds-in-cut-cells>`.
 
@@ -3576,6 +3578,26 @@ walls as :ref:`described there <references-in-cut-cells>`):
   is clipped. ``FaceBound::Positive`` then bounds the carrier's face values
   as without a reference; with both bounds infinite it throws
   ``TypeError``.
+- Local bounds of a density (``MixingRatio::volume()``) with an offset
+  reference. The ratio is the whole density :math:`\sigma_c = \alpha_c / |c|`
+  and the reference's ratios are its densities, so the clip starts from
+  :math:`r_f + w_u` where that lies in the interval of the neighbours' range,
+  from :math:`\sigma_u` otherwise. Each Euler step keeps the whole density in
+  that range, under the time step without a reference, while the
+  reconstruction reads the deviation: a depth over topography keeps the face
+  values :math:`r_f + c` of a lake at rest and gets no new extrema.
+  ``lower = 0`` makes it nonnegative. The product correction is that of the
+  whole density, as with an offset reference and no bounds; the centered faces
+  of the reference and the supplied ones are both taken. The bounds are always
+  on (the local ones need no finite ``lower`` or ``upper``).
+
+  The bounds are those of the density and do not know the reference, so they
+  act on the reference too where its own face values leave them: at every
+  extremum of a hilly bottom with ``RatioBounds::Local``, which then loses the
+  balance there. ``SmoothExtrema`` with ``ratio_relaxation = 1`` keeps the lake
+  over extrema that the grid resolves (the default 0.5 is just short of what
+  centered faces need), and ``Global`` with ``lower = 0`` over any bottom that
+  is wet.
 
 A limited face value is written as weights over the deviation plus a
 constant per face, frozen together and computed in one pass of the kernel
@@ -6212,7 +6234,7 @@ interpolates the velocity between the faces, and the step that keeps a density n
 Where walls meet on those layouts the limited closure takes the velocity of the cut faces themselves, so there it differs
 from the closure without a limiter.
 
-*Limits.* ``MixingRatio::volume()`` with a reference throws ``TypeError``, as elsewhere. ``WallFlux`` needs a
+*Limits.* ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
 is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``, ``CutCellReferences.*``.
 

@@ -926,7 +926,8 @@ struct ExtrusionOptions {
  * that path. A FaceBound has nothing to act on (lower = 0 keeps the
  * density nonnegative), and with velocity order 6 the product correction is of
  * fourth order, as with a face bound. Of Reconstruction::Upwind only that correction is limited: the face values
- * keep the bounds by themselves.
+ * keep the bounds by themselves. With an offset ReferenceState the deviation from it is reconstructed and the whole
+ * density bounded.
  *
  * **Cells cut by walls** (twisted \f$n\f$-forms on the dual complex of a grid with walls). The product is the
  * extrusion of the scheme without a carrier, with its fluxes clipped by RatioLimitedFlux: the ratio of a cut cell is
@@ -1053,6 +1054,11 @@ enum class ReferenceFace {
  *   at an extremum of the reference use RatioBounds::SmoothExtrema (if the grid resolves it),
  *   RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
  *   bounds the carrier's face values, as without a reference.
+ * - Bounds of the whole density (MixingRatio::volume()) with an offset reference, always on: the same with the densities
+ *   of the reference as its ratios. The face value is clipped into the range of the neighbours' densities from
+ *   \f$r_f + w_u\f$ where that lies in it, and the product correction is that of the whole density. The remarks on
+ *   extrema of the reference hold here for \f$\alpha\f$ itself: over a hilly bottom a lake at rest keeps its face
+ *   values with RatioBounds::SmoothExtrema and ExtrusionOptions::ratio_relaxation = 1, or RatioBounds::Global.
  *
  * A limited face value is written as weights over the deviation plus a constant per face, both frozen
  * together: the linearization is the frozen weights (the linear part), the constant goes into the lift, and

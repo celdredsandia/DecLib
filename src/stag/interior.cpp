@@ -2438,15 +2438,15 @@ KOKKOS_INLINE_FUNCTION bool mixing(const IxGrid& g)
 // The densities of the volume form as the carrier (IxGrid::car_unit), on the slots of the cell of alpha: 1 in
 // the cells of the domain. An exterior slot counts where alpha has an exterior value there: a zero one is the
 // same as none (an outflow boundary), and leaves the cell out of the ratio bounds. The slots have no index:
-// nothing depends on the carrier.
-KOKKOS_INLINE_FUNCTION void unit_density(const IxCell& cell, IxCell& rc)
+// nothing depends on the carrier. With an offset reference cell holds the deviation and ref the reference's densities.
+KOKKOS_INLINE_FUNCTION void unit_density(const IxCell& cell, IxCell& rc, const Scalar* ref = nullptr)
 {
     static_cast<IxCellMeta&>(rc) = cell;
     for (int m = 0; m < ix_slots; ++m) {
         rc.aidx[m] = -1;
         rc.ainv[m] = 0;
         const bool in = (cell.valid >> m) & 1u, ex = (cell.ext >> m) & 1u;
-        rc.v[m] = in || (ex && cell.v[m] != Scalar(0)) ? Scalar(1) : Scalar(0);
+        rc.v[m] = in || (ex && cell.v[m] + (ref ? ref[m] : Scalar(0)) != Scalar(0)) ? Scalar(1) : Scalar(0);
     }
 }
 
@@ -2506,7 +2506,7 @@ KOKKOS_INLINE_FUNCTION void beside_density(const IxGrid& g, const IxDir& d, int 
 }
 
 // Calls f(row, cell, rc, sref) with the densities of alpha (component c, values A, AE), of the carrier and the
-// ratios of a ratio reference (zeros without) in the slots ix_left - near_reach() .. ix_right + near_reach() of
+// ratios of the reference (zeros without) in the slots ix_left - near_reach() .. ix_right + near_reach() of
 // every pencil beside that of the target p.
 template <class F>
 KOKKOS_INLINE_FUNCTION void near_pencils(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
@@ -2519,9 +2519,14 @@ KOKKOS_INLINE_FUNCTION void near_pencils(const IxGrid& g, const IxDir& d, int c,
         const int t[3] = {p[0] + o[0], p[1] + o[1], p[2] + o[2]};
         IxCell cell, rc;
         beside_density(g, d, c, t, A, AE, ma, m0, m1, cell);
-        if (g.car_unit) unit_density(cell, rc);
-        else beside_density(g, d, 0, t, g.car, g.care, ma, m0, m1, rc);
         Scalar sref[ix_slots] = {};
+        if (g.car_unit && g.refkind == RefOffset) {
+            IxCell qa;
+            beside_density(g, d, 0, t, g.rref, g.rrefe, ma, m0, m1, qa);
+            for (int m = m0; m <= m1; ++m) sref[m] = qa.v[m];
+        }
+        if (g.car_unit) unit_density(cell, rc, sref);
+        else beside_density(g, d, 0, t, g.car, g.care, ma, m0, m1, rc);
         if (g.refkind == RefRatio) {
             IxCell qa, qc;
             beside_density(g, d, 0, t, g.rref, g.rrefe, ma, m0, m1, qa);
@@ -4615,17 +4620,22 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         return;
     }
     // Mixing ratio: first the carrier on the same cells, then alpha.
-    reconstruct(0, g.car, g.care, g.eps * g.cscale[d.b] + eps_floor);
-    const Scalar rho_up = P.v[P.mc];
-    const Scalar thr = bounded ? positive(dot(P.lam), rho_up) : Scalar(1);
-    blend(thr);
-    const Scalar rho_f0 = dot(P.lam);
+    // The volume form as the carrier (with an offset reference; block_limited_plan() without one) is 1 at the face,
+    // and in the cells that hold alpha, without a correction.
+    const bool unit = g.car_unit != 0, uref = unit && g.refkind == RefOffset;
+    Scalar rho_up = 1, thr = 1, rho_f0 = 1, prt[2] = {0, 0}, pr = 0;
     Scalar amp = 0; // sum |lam v| of the carrier, against rho_f0 (see mu below)
-    for (int m = 0; m < P.ncell; ++m) amp += Kokkos::abs(P.lam[m] * P.v[m]);
-    Scalar prt[2] = {0, 0}, pr = 0;
-    for (int t = 0; t < P.nax; ++t) {
-        prt[t] = dot(P.dlam[t]);
-        pr += du(t) * prt[t];
+    if (!unit) {
+        reconstruct(0, g.car, g.care, g.eps * g.cscale[d.b] + eps_floor);
+        rho_up = P.v[P.mc];
+        thr = bounded ? positive(dot(P.lam), rho_up) : Scalar(1);
+        blend(thr);
+        rho_f0 = dot(P.lam);
+        for (int m = 0; m < P.ncell; ++m) amp += Kokkos::abs(P.lam[m] * P.v[m]);
+        for (int t = 0; t < P.nax; ++t) {
+            prt[t] = dot(P.dlam[t]);
+            pr += du(t) * prt[t];
+        }
     }
     Scalar thc = 1;
     if (bounded && P.nax > 0) {
@@ -4636,17 +4646,30 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     // a ratio reference (RefRatio) the densities are those of the deviation
     // w = alpha - sigma_ref rho, the cells' ratios w / rho + sigma_ref, and
     // the face ratio is clipped toward the balanced
-    // base sigma_ref,f + w_u / rho_u where that is admissible.
-    const bool rref = g.refkind == RefRatio;
+    // base sigma_ref,f + w_u / rho_u where that is admissible. An offset reference with the volume form as the
+    // carrier is the same with the densities of the reference as its ratios, but for the product correction, which is
+    // that of the whole density (the centered correction of the reference's face values, rfd).
+    const bool rref = g.refkind == RefRatio || uref;
     const Scalar sf0 = rref ? rf0 : Scalar(0);
     Scalar sref_up = 0;
     Real lo = 0, hi = 0;
     if (rho_up > Scalar(0)) {
         IxCell ac, rc;
         density(g, d, c, p, A, AE, ma, ac);
-        density(g, d, 0, p, g.car, g.care, ma, rc);
         Scalar sref[ix_slots] = {};
-        if (rref) {
+        if (uref) {
+            IxCell qa;
+            density(g, d, 0, p, g.rref, g.rrefe, ma, qa);
+            for (int m = 0; m < ix_slots; ++m) sref[m] = qa.v[m];
+            sref_up = sref[left ? ix_left : ix_right];
+        }
+        if (unit) {
+            unit_density(ac, rc, sref);
+            rho_up = rc.v[left ? ix_left : ix_right];
+        } else {
+            density(g, d, 0, p, g.car, g.care, ma, rc);
+        }
+        if (rref && !uref) {
             IxCell qa, qc;
             density(g, d, 0, p, g.rref, g.rrefe, ma, qa);
             density(g, d, 0, p, g.rcar, g.rcare, ma, qc);
@@ -4701,13 +4724,14 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     if (P.nax > 0) {
         const Scalar F = u0 * rho_f0 + thc * pr;
         Scalar ps = 0;
-        for (int t = 0; t < P.nax; ++t) ps += du(t) * (dot(P.dlam[t]) + (sf0 - sig0) * prt[t]);
+        for (int t = 0; t < P.nax; ++t)
+            ps += du(t) * (dot(P.dlam[t]) + (uref ? rfd[t] : Scalar(0)) + (sf0 - sig0) * prt[t]);
         if (F != Scalar(0)) ths = clip_theta(sig0, sig0 + ps / F, lo, hi);
         else ths = ps == Scalar(0) ? Scalar(1) : Scalar(0);
     }
     for (int t = 0; t < P.nax; ++t) {
         for (int m = 0; m < P.ncell; ++m) P.dlam[t][m] = (thc - ths) * prt[t] * P.lam[m] + ths * P.dlam[t][m];
-        P.kd[t] = prt[t] * ((thc - ths) * ks + ths * sf0);
+        P.kd[t] = prt[t] * ((thc - ths) * ks + ths * sf0) + (uref ? ths * rfd[t] : Scalar(0));
     }
     for (int m = 0; m < P.ncell; ++m) P.lam[m] *= rho_f0;
     P.k0 = rho_f0 * ks;
@@ -8678,6 +8702,9 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // A reference state read by the kernel (single pass): its densities and
     // face values r_f (an offset reference) or sigma_ref,f (a ratio one).
     const bool offset_ref = reference_.kind == RefOffset, ratio_ref = reference_.kind == RefRatio;
+    // An offset reference with the volume form as the carrier: a ratio reference whose ratios are the reference's
+    // densities, but for the product correction, which is that of the whole density.
+    const bool unit_ref = offset_ref && g.car_unit && mixing(g), balanced_ref = ratio_ref || unit_ref;
     const int fref = reference_.kind != RefNone ? held(reference_.form, "the reference state") : -1;
     const int frcar = ratio_ref ? held(reference_.carrier, "the carrier of the reference state") : -1;
     const bool reads_faces = reference_.kind != RefNone || scaled;
@@ -8823,9 +8850,10 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
         return e;
     };
     // The volume form as the carrier in the slots of alpha's pencil (unit_density()): 1 in the cells of the
-    // domain, an exterior slot counts where alpha has a nonzero exterior value.
-    auto unit_pencil = [&](const Pencil& cell) {
-        Pencil rc = cell;
+    // domain, an exterior slot counts where alpha has a nonzero exterior value (the sum of the deviation and the
+    // reference `ref`).
+    auto unit_pencil = [&](const Pencil& cell, const Pencil* ref = nullptr) {
+        Pencil rc = ref ? summed(cell, *ref) : cell;
         auto unit = [](IxCellT<LNum>& at) {
             for (int m = 0; m < ix_slots; ++m)
                 at.v[m] = (at.valid >> m) & 1u ? LNum(1)
@@ -8851,9 +8879,14 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             near_offset(g, d.b, row, o);
             const int q[3] = {t[0] + o[0], t[1] + o[1], t[2] + o[2]};
             const Pencil cell = pencil_on(g, weigh, c, d, q, nullptr, &beside);
-            const Pencil rc =
-                g.car_unit ? unit_pencil(cell) : pencil_on(g, field_density(fcar), 0, d, q, nullptr, &beside);
             LNum sref[ix_slots];
+            Pencil qr;
+            if (unit_ref) {
+                qr = pencil_on(g, field_density(fref), 0, d, q, &weigh.flag, &beside);
+                for (int m = beside.lo; m <= beside.hi; ++m) sref[m] = qr.v[m];
+            }
+            const Pencil rc = g.car_unit ? unit_pencil(cell, unit_ref ? &qr : nullptr)
+                                         : pencil_on(g, field_density(fcar), 0, d, q, nullptr, &beside);
             if (ratio_ref) {
                 const Pencil qa = pencil_on(g, field_density(fref), 0, d, q, nullptr, &beside),
                              qc = pencil_on(g, field_density(frcar), 0, d, q, nullptr, &beside);
@@ -8947,12 +8980,17 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     // (cell), and applies the weights mu to beta (dcell).
     auto mixing_face = [&](const IxDir& d, int c, const int* t, const LNum& u, const LNum& sf) {
         const Pencil cell = pencil(weigh, c, d, t);
-        const Pencil rc = g.car_unit ? unit_pencil(cell) : pencil(field_density(fcar), 0, d, t);
+        Pencil qr;
+        if (unit_ref) qr = pencil(field_density(fref), 0, d, t, &weigh.flag);
+        const Pencil rc =
+            g.car_unit ? unit_pencil(cell, unit_ref ? &qr : nullptr) : pencil(field_density(fcar), 0, d, t);
         const NearCells near = near_lowered(c, d, t);
         const Pencil dcell = frozen ? pencil(data, c, d, t, &weigh.flag) : cell;
         // A ratio reference: its ratios sigma_ref (zero where its carrier is
         // not positive) and its face ratio sf.
         LNum sref[ix_slots];
+        if (unit_ref)
+            for (int m = g.slot_lo; m <= g.slot_hi; ++m) sref[m] = qr.v[m];
         if (ratio_ref) {
             const Pencil qa = pencil(field_density(fref), 0, d, t), qc = pencil(field_density(frcar), 0, d, t);
             for (int m = g.slot_lo; m <= g.slot_hi; ++m) sref[m] = ad::select(-qc.v[m], LNum(0), qa.v[m] / qc.v[m]);
@@ -8989,14 +9027,15 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             // beta = sf + (sigma_up - sigma_ref,up) where it lies in [lo, hi].
             const LNum target = sf + dot(ls, cell) / rho_f;
             const LNum beta = sf + cell.v[up] / rup;
-            const LNum balanced = ratio_ref ? ad::select(beta - lo, ad::select(hi - beta, LNum(1), LNum(0)), LNum(0))
-                                            : LNum(0);
-            const LNum base = ratio_ref ? ad::select(balanced - LNum(1), beta, su) : su;
+            const LNum balanced =
+                balanced_ref ? ad::select(beta - lo, ad::select(hi - beta, LNum(1), LNum(0)), LNum(0)) : LNum(0);
+            const LNum base = balanced_ref ? ad::select(balanced - LNum(1), beta, su) : su;
             const LNum th = upwind_faces(g) ? LNum(1) : clip_theta(base, target, lo, hi);
             LNum mu[ix_slots];
             for (int m = 0; m < ix_slots; ++m) mu[m] = th * ls[m] / rho_f;
             mu[up] += (LNum(1) - th) / rup;
-            const LNum ks = ratio_ref ? ad::select(balanced - LNum(1), sf, (LNum(1) - th) * sref[up] + th * sf) : LNum(0);
+            const LNum ks =
+                balanced_ref ? ad::select(balanced - LNum(1), sf, (LNum(1) - th) * sref[up] + th * sf) : LNum(0);
             const LNum sig_free = dot(mu, cell) + ks;
             const LNum sig_full =
                 upwind_faces(g) ? su : ad::select(th - LNum(1), sig_free, ad::select(hi - target, lo, hi));
@@ -9600,9 +9639,14 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const LNum amp = g.car_unit ? zero : ad::select(us0, amp_of(true), amp_of(false));
             // The ratio interval of the sign-upwind slot over the pencil cells.
             const Pencil acell = pencil(weigh, c, d, origin);
-            const Pencil rcell = g.car_unit ? unit_pencil(acell) : pencil(field_density(fcar), 0, d, origin);
+            Pencil qr;
+            if (unit_ref) qr = pencil(field_density(fref), 0, d, origin, &weigh.flag);
+            const Pencil rcell =
+                g.car_unit ? unit_pencil(acell, unit_ref ? &qr : nullptr) : pencil(field_density(fcar), 0, d, origin);
             const NearCells near = near_lowered(c, d, origin);
             LNum sref[ix_slots];
+            if (unit_ref)
+                for (int m = g.slot_lo; m <= g.slot_hi; ++m) sref[m] = qr.v[m];
             if (ratio_ref) {
                 const Pencil qa = pencil(field_density(fref), 0, d, origin),
                              qc = pencil(field_density(frcar), 0, d, origin);
@@ -9613,38 +9657,41 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             ratio_interval_lowered(acell, rcell, near, ix_left, sref, lo_l, hi_l);
             ratio_interval_lowered(acell, rcell, near, ix_right, sref, lo_r, hi_r);
             const LNum lo = ad::select(us0, lo_l, lo_r), hi = ad::select(us0, hi_l, hi_r);
-            const LNum sref_up = ratio_ref ? ad::select(us0, sref[ix_left], sref[ix_right]) : zero;
-            const LNum sf0 = ratio_ref ? face_at(d, gr, c, origin) : zero;
+            const LNum sref_up = balanced_ref ? ad::select(us0, sref[ix_left], sref[ix_right]) : zero;
+            const LNum sf0 = balanced_ref ? face_at(d, gr, c, origin) : zero;
             const LNum su = vmc / rup + sref_up;
             const LNum ab = thr * Fw.a0 + (one - thr) * vmc; // alpha's face value, blended by thr
             const LNum target = sf0 + ab / rho_f0;
             // With a ratio reference the clip starts from the balanced base
             // beta = sf + w_u / rho_u where that lies in [lo, hi].
             const LNum beta = sf0 + vmc / rup;
-            const LNum balanced = ratio_ref ? ad::select(beta - lo, ad::select(hi - beta, one, zero), zero) : zero;
-            const LNum base = ratio_ref ? ad::select(balanced - one, beta, su) : su;
+            const LNum balanced = balanced_ref ? ad::select(beta - lo, ad::select(hi - beta, one, zero), zero) : zero;
+            const LNum base = balanced_ref ? ad::select(balanced - one, beta, su) : su;
             const LNum tsc = plain ? one : clip_theta(base, target, lo, hi);
             const LNum guard = LNum(Scalar(1e6)) * rho_f0 - amp; // >= 0: no cancellation to fear
             const LNum ts = ad::select(-rho_f0, zero, ad::select(guard, tsc, zero));
             const LNum sl = ad::select(-rho_f0, zero, ts / rho_f0);
             const LNum mu0 = sl * thr, mum = sl * (one - thr) + (one - ts) / rup;
-            const LNum ks = ratio_ref ? ad::select(balanced - one, sf0, (one - ts) * sref_up + ts * sf0) : zero;
+            const LNum ks = balanced_ref ? ad::select(balanced - one, sf0, (one - ts) * sref_up + ts * sf0) : zero;
             const LNum sig_free = mu0 * Fw.a0 + mum * vmc + ks;
             // Without a reference the face ratio held at a bound by the clip is the bound itself.
             const LNum held = plain ? su : ad::select(tsc - one, sig_free, ad::select(hi - target, lo, hi));
             const LNum sig0 =
-                ratio_ref ? sig_free : ad::select(-rho_f0, sig_free, ad::select(guard, held, sig_free));
+                balanced_ref ? sig_free : ad::select(-rho_f0, sig_free, ad::select(guard, held, sig_free));
             LNum ths = one;
             if (B->nax > 0) {
                 LNum ps = 0;
-                for (int t = 0; t < B->nax; ++t) ps += dus(t) * (Fw.at[t] + (sf0 - sig0) * Fr.at[t]);
+                for (int t = 0; t < B->nax; ++t)
+                    ps += dus(t) * (Fw.at[t] + (unit_ref ? rfd[t] : zero) + (sf0 - sig0) * Fr.at[t]);
                 const LNum none = ad::select(-ad::abs(ps), one, zero);
                 ths = ad::select(-ad::abs(Fc), none, clip_theta(sig0, sig0 + ps / Fc, lo, hi));
             }
-            if (ratio_ref) {
-                flux = u[0] * rho_f0 * sig0;
+            if (balanced_ref) {
+                const LNum sv = frozen ? mu0 * F.a0 + mum * vmd + ks : sig0;
+                flux = u[0] * rho_f0 * sv;
                 for (int t = 0; t < B->nax; ++t)
-                    flux += du(t) * ((thc - ths) * Fr.at[t] * sig0 + ths * (F.at[t] + sf0 * Fr.at[t]));
+                    flux += du(t) * ((thc - ths) * Fr.at[t] * sv +
+                                     ths * (F.at[t] + (unit_ref ? rfd[t] : zero) + sf0 * Fr.at[t]));
             } else {
                 // The face ratio of the data (of beta in the frozen node), with the coefficients above.
                 const LNum sv = mu0 * F.a0 + mum * vmd;
@@ -10009,6 +10056,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 // The values at the targets: of the face at the full order, of the corrections at theirs.
                 LNum u[ix_plan_max], us[ix_plan_max], rf[ix_plan_max], fr[ix_plan_max];
                 LNum fv[ix_plan_max], aup[ix_plan_max], fw[ix_plan_max];
+                const LNum none[ix_plan_max] = {}; // (the product correction of the whole density)
                 Mix R[ix_plan_max];
                 for (int qv = 0; qv < P.nu; ++qv) {
                     const Target V = corrected ? target_read(gr, dd, c, P.uq[qv], P.uo[qv])
@@ -10026,7 +10074,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                 }
                 const LNum scale = scaled ? rf[0] : LNum(1);
                 const LNum tm = LNum::of(p.read(cmt, gr.dst_axes, 0));
-                if (mix) return scale * (LNum(d.sign) * tm * mixing_flux(P, T, split, u, us, rf, R, fr));
+                if (mix) return scale * (LNum(d.sign) * tm * mixing_flux(P, T, split, u, us, unit_ref ? none : rf, R, fr));
                 // The face bound's clip theta of the product correction (from the side velocities
                 // and the values of the weights' densities).
                 const bool clip = bounded && T.nt > 0;

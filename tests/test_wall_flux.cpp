@@ -739,11 +739,11 @@ TEST(CutCellBounds, InteriorProductRefusals)
     const auto s = scheme(Reconstruction::WENO);
     const auto vectors = p.V->manifold().space(0, Orientation::Straight, Bundle::tangent(2));
     EXPECT_THROW((void)InteriorProduct::create(vectors, p.V, s, MixingRatio::volume()), TypeError);
-    // A reference state has a carrier of its own here, not the volume; ratio references are in CutCellReferences.
+    // A mixing ratio needs a ratio reference; those and the volume form with a reference are in CutCellReferences.
     MixingRatio mr;
     mr.carrier = &p.rho;
     ReferenceState ref{&p.alpha};
-    EXPECT_THROW((void)InteriorProduct::create(p.W, p.V, s, MixingRatio::volume(), ref), TypeError);
+    EXPECT_NO_THROW((void)InteriorProduct::create(p.W, p.V, s, MixingRatio::volume(), ref));
     EXPECT_THROW((void)InteriorProduct::create(p.W, p.V, s, mr, ref), TypeError);
     ref.carrier = &p.rho;
     EXPECT_NO_THROW((void)InteriorProduct::create(p.W, p.V, s, mr, ref));
