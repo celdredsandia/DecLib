@@ -1043,6 +1043,47 @@ TEST(FrozenExtrusion, HeldSwitchLowersToTheNode)
     }
 }
 
+TEST(FrozenExtrusion, FrozenApplyKeepsTheDerivativesBehindADiagonal)
+{
+    // Two reconstructions, each on its own faces: the masks are diagonal operators that own their entries.
+    for (const auto& S : setups(2)) {
+        SCOPED_TRACE(S.where);
+        ExtrusionOptions o;
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.weights = WenoWeights::JiangShu;
+        o.recon.order = 3;
+        o.recon.epsilon_scale = EpsilonScale::Fixed;
+        o.recon.fixed_epsilon = 1e-2;
+        Form Xc = test::random_form(S.XS), ac = smooth_form(S.V);
+        const auto one = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o)),
+                   two = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::centered());
+        const Form part = test::random_form(one->range());
+        Form rest = one->range()->zeros();
+        rest.fill(1).axpy(-1, part);
+        const OpPtr K = diagonal(part.copy()) * one->held_jacobian_left(Xc, ac) + diagonal(rest.copy()) * two->held_jacobian_left(Xc, ac);
+        const Expr X = Expr::argument(S.XS, "X"), a = Expr::argument(S.V, "alpha"), w = Expr::argument(S.XS, "w");
+        const OpPtr Kd = K->pairing_adjoint();
+        const Expr y = Expr::argument(Kd->domain(), "y");
+        const std::vector<std::pair<Form*, Expr>> coef = {{&Xc, X}, {&ac, a}};
+        const auto G = ComposedOperator::create({frozen_apply(K, coef, w), frozen_apply(Kd, coef, y)}, {X, a, w, y}, "masked");
+        EXPECT_NE(G->derivative_quality(1), DerivativeQuality::Approximate);
+        MultiForm x(G->domains()), v(G->domains());
+        for (int j = 0; j < 4; ++j) {
+            x[static_cast<std::size_t>(j)] = j == 1 ? smooth_form(S.V) : test::random_form(G->domain(j));
+            v[static_cast<std::size_t>(j)] = test::random_form(G->domain(j));
+        }
+        MultiForm out(G->ranges());
+        G->apply(x, out);
+        VecCopy(x[0].global_vec(), Xc.global_vec());
+        VecCopy(x[1].global_vec(), ac.global_vec());
+        EXPECT_LT(rel(out[0], (*K)(x[2])), 1e-13);
+        EXPECT_LT(rel(out[1], (*Kd)(x[3])), 1e-12);
+        // The upwind sides of the sign switch do not change with the other inputs.
+        v[0].fill(0);
+        test::detail::expect_quadratic(taylor(*G, x, v, 1e-4, Linearization::Piecewise), 1e-11 * std::max<Real>(1, x.norm_max()), "Taylor");
+    }
+}
+
 namespace {
 
 // A square wave with jumps at sin(2 pi (x_q + phase_q)) = 0, between lo and hi, plus noise of 0.004 lo-scaled.
