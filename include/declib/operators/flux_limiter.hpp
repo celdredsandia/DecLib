@@ -49,7 +49,13 @@ enum class FaceReconstruction {
     /// WENO (order 3 or 5) of the values along the line of cells across the
     /// face, biased to the side the flux comes from, with the cells'
     /// volumes as their widths (as QEdgeReconstruction::Weno).
-    Weno
+    Weno,
+    /// TENO of order 5 along that line (Fu, Hu and Adams, J. Comput. Phys. 305, 2016): the candidates of WENO5, each
+    /// with its linear weight or left out.
+    Teno,
+    /// The upwind cell with a limited slope (FaceValueOptions::slope_limiter) along that line: second order, and no face
+    /// value beyond those of the cells beside the face.
+    Limited
 };
 
 /// @brief Options of FaceValue.
@@ -62,6 +68,18 @@ struct FaceValueOptions {
     Real weno_epsilon = 1e-6;
     /// The WENO weights, WenoWeights::JiangShu or WenoWeights::Z.
     WenoWeights weno_weights = WenoWeights::JiangShu;
+    /// The \f$\epsilon\f$ of TENO, which only keeps its quotients finite.
+    Real teno_epsilon = 1e-40;
+    /// The cutoff \f$C_T\f$ of TENO, in \f$(0, 1)\f$.
+    Real teno_cutoff = 1e-5;
+    /// Its kind: TenoCutoff::Smooth has a derivative of the weights, with a larger teno_epsilon where cells are constant.
+    TenoCutoff teno_cutoff_kind = TenoCutoff::Sharp;
+    /// The steepness of TenoCutoff::Smooth.
+    Real teno_steepness = 4;
+    /// The limiter of FaceReconstruction::Limited.
+    SlopeLimiter slope_limiter = SlopeLimiter::MonotonizedCentral;
+    /// Takes what flows in through a wall from the exterior values of a density and its carrier, two more inputs of the operator.
+    bool inflow = false;
 };
 
 /**
@@ -77,13 +95,21 @@ struct FaceValueOptions {
  * \f$a_t = -\tilde d F\f$ (as for MassFluxRatio). In one, two or three
  * dimensions on structured grids, with either grid mapping.
  *
- * Walls: a face in a wall has one cell and takes its value. A WENO stencil
- * that runs out of cells, or reaches the half and quarter cells that a wall
- * cuts from a dual grid, falls back from order 5 to order 3 and then to the
- * mean of the two cells.
+ * Walls: a WENO or TENO stencil that runs out of cells falls back to WENO
+ * of order 3 and then to the mean of the two cells, a limited slope to the
+ * upwind cell. The half and quarter cells that a wall cuts from a dual grid
+ * count with their own widths. A face in a wall has one cell and takes its
+ * value, unless FaceValueOptions::inflow is set: inputs 2 and 3 are then the
+ * density \f$a\f$ and its carrier \f$h\f$ (the volumes of the cells for a
+ * concentration), and where \f$F\f$ enters the domain the face takes
+ * the ratio of their exterior values (Form::set_exterior_values()). Where
+ * \f$a\f$ has none or that of \f$h\f$ is not positive the value is that of the cell. The
+ * walls of a dual grid cut its cells and are no faces: what
+ * enters there is in WallFlux.
  *
  * A StencilOperator, so it is a node of expression graphs and compiles with
- * them. Derivatives are exact in \f$c\f$ and zero in \f$F\f$ (the active branch).
+ * them. Derivatives are zero in \f$F\f$ (the active branch) and exact in \f$c\f$, those of the active branch for TENO
+ * and limited slopes (Linearization::Piecewise).
  */
 class FaceValue final {
 public:
@@ -92,8 +118,8 @@ public:
      * @brief The operator for the cells of @p density.
      * @throws TypeError unless @p density holds scalar twisted \f$n\f$-forms
      *         of a structured grid; for a WENO order other than 3 and 5, an
-     *         epsilon that is not positive, or a grid whose stencil width is below 2
-     *         (order 3) or 3 (order 5).
+     *         epsilon that is not positive, a cutoff of TENO outside \f$(0, 1)\f$, or a grid whose stencil
+     *         width is below 2 (order 3, limited slopes) or 3 (order 5).
      */
     [[nodiscard]] static std::shared_ptr<const StencilOperator> create(const SpacePtr& density, const FaceValueOptions& options = {});
 };
@@ -109,13 +135,15 @@ enum class Extremum {
  *        cells that share a face with it.
  *
  * Input and range are cell values in the layout of the densities, as for
- * FaceValue. A StencilOperator with the derivative of the active branch.
+ * FaceValue. With `inflow` three more inputs, a flux \f$F\f$ and the density and the carrier of FaceValueOptions::inflow:
+ * the ratio of their exterior values counts for a cell where \f$F\f$ brings it in through a wall.
+ * A StencilOperator with the derivative of the active branch.
  */
 class NeighbourExtremum final {
 public:
     NeighbourExtremum() = delete;
     /// @brief The operator for the cells of @p density. @throws TypeError as FaceValue::create().
-    [[nodiscard]] static std::shared_ptr<const StencilOperator> create(const SpacePtr& density, Extremum which);
+    [[nodiscard]] static std::shared_ptr<const StencilOperator> create(const SpacePtr& density, Extremum which, bool inflow = false);
 };
 
 /// @brief What the cells give away and take in during a step besides the fluxes through their faces, for FluxLimiter::limit().
@@ -432,7 +460,8 @@ enum class FluxCarrierKind {
  * With the carrier's flux \f$G\f$ and \f$\sigma = \alpha / \mu\f$ the substeps are
  * \f[ \alpha_{k+1} = \alpha_k - \tfrac{\Delta t}{m}\, d (\hat\sigma_k \odot G), \qquad
  *      \mu_{k+1} = \mu_k - \tfrac{\Delta t}{m}\, d G , \f]
- * \f$\hat\sigma_k\f$ the ratio of the cell that \f$G\f$ leaves (FaceValue). The operator returns
+ * \f$\hat\sigma_k\f$ the ratio of the cell that \f$G\f$ leaves (FaceValue), or of the exterior values of \f$\alpha\f$ and
+ * \f$\mu\f$ where \f$G\f$ enters through a wall and \f$\alpha\f$ has any. The operator returns
  * \f$F^L = \hat\sigma \odot G\f$ with the mean \f$\hat\sigma\f$ of the \f$\hat\sigma_k\f$, so one step
  * \f$\alpha - \Delta t\, d F^L\f$ is all of them. It keeps \f$\alpha_1 / \mu_1\f$ between the smallest and the
  * largest ratio of the cells within \f$m\f$ faces when no substep takes more of the carrier out of a cell than it

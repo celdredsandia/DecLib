@@ -26,6 +26,7 @@ class MatrixStencil;
 /// @endcond
 
 class LimitedFlux;
+class LimitedRate;
 class WallFlux;
 
 /**
@@ -446,7 +447,15 @@ struct LieOptions {
      *        upwind flux of the deviation.
      */
     std::shared_ptr<const LimitedFlux> flux_limiter;
-    /// @brief The size \f$\Delta t\f$ of the Euler step for flux_limiter: a number of LimitedFlux::steps(), held by reference.
+    /**
+     * @brief Limit the whole of \f$L_X f = i_X\, df\f$ of a 0-form at each point inside a time step, or null:
+     *        \f$L_X f = \theta\, i_X\, df\f$ with the factors \f$\theta\f$ of this LimitedRate, whose options are the
+     *        bounds. Needs time_step. With a reference state the local bounds are those of the deviation, and the
+     *        reference moves as without a limiter.
+     */
+    std::shared_ptr<const LimitedRate> rate_limiter;
+    /// @brief The size \f$\Delta t\f$ of the Euler step for flux_limiter or rate_limiter: a number of
+    ///        LimitedFlux::steps() or LimitedRate::steps(), held by reference.
     const Form* time_step = nullptr;
     /**
      * @brief With flux_limiter, measure the density by the volume that \f$X\f$ moves (FluxCarrierKind::Volume),
@@ -464,8 +473,8 @@ struct LieOptions {
  * reconstruction: centered, upwind, WENO3, WENO5 or the WENO family. With a WENO
  * reconstruction the weights depend on the form, so \f$L_X\f$ is a
  * NonlinearOperator in \f$\alpha\f$ for a fixed vector field \f$X\f$;
- * with the centered and upwind reconstructions it is linear, and
- * lie_derivative() gives the same map as a LinearOperator.
+ * with the centered and upwind reconstructions it is linear (but for the limits of an upwind scheme's product
+ * correction, see FaceBound), and lie_derivative() gives the same map as a LinearOperator.
  *
  * Since both terms use the same interior product,
  * \f$d\, L_X = L_X\, d\f$ holds exactly for every scheme.
@@ -610,6 +619,10 @@ struct LieOptions {
  * inflow data, and the range of a cell at a wall covers those that enter there. With LieOptions::reference
  * the bounds are those of the deviation, and the reference state itself moves as without a limiter.
  *
+ * For 0-forms, which have no fluxes, LieOptions::rate_limiter does the same with the rate at each point (LimitedRate),
+ * for every \f$\Delta t\f$. Next to a wall where the flow enters, the range of a point covers the exterior value
+ * beside it. \f$d\, L_X f = L_X\, df\f$ then holds with the \f$d\f$ of the limited rate, not with the \f$L_X\f$ of a 1-form.
+ *
  * **Bounds in cells cut by walls.** On the dual complex of a grid with walls LieOptions::mixing_ratio and
  * LieOptions::flux_limiter also limit the fluxes that inflow data send through the walls (WallFlux): with
  * RatioLimitedFlux for the ratios, whose bounds are those of the extrusion, and with LimitedFlux inside a time step.
@@ -649,7 +662,8 @@ public:
      *         a face bound on degrees other than \f$n\f$, with LieFiber::Adjoint, a mixing ratio without a ratio
      *         reference (or a ratio reference without a mixing ratio), or supplied face
      *         values on degrees other than \f$n\f$; for a flux limiter
-     *         without a time step, of another space, or with one of the options it excludes; and as
+     *         without a time step, of another space, or with one of the options it excludes; for a rate limiter
+     *         without a time step or of another space; and as
      *         InteriorProduct::create() with a MixingRatio and a ReferenceState.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
@@ -797,6 +811,8 @@ private:
     void check(const Form& alpha) const;
     // The limited flux of the scheme's flux of @p alpha along @p x, with LieOptions::flux_limiter.
     [[nodiscard]] Expr limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const;
+    // The rate of the 0-form @p alpha limited with LieOptions::rate_limiter; @p rate gives the scheme's rate of a 0-form.
+    [[nodiscard]] Expr limited_rate(const Expr& x, const Expr& alpha, const std::function<Expr(const Expr&)>& rate) const;
     // Ratio bounds, a flux limiter or nonnegative densities with a reference on n-forms whose cells are cut by walls: the
     // divergence of the limited fluxes
     // through the faces and the walls (WallFlux), and the forms it needs.

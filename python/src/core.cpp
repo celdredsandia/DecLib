@@ -249,6 +249,10 @@ struct PyRatioLimitedFlux {
     std::shared_ptr<const RatioLimitedFlux> p;
 };
 
+struct PyLimitedRate {
+    std::shared_ptr<const LimitedRate> p;
+};
+
 struct PyWallFlux {
     std::shared_ptr<const WallFlux> p;
 };
@@ -261,7 +265,7 @@ struct PyLie {
     std::shared_ptr<Form> reference; // the reference state, or null
     std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
     std::shared_ptr<Form> face_values;       // supplied reference face values, or null
-    std::shared_ptr<Form> time_step;         // of the flux limiter, or null
+    std::shared_ptr<Form> time_step;         // of the flux or rate limiter, or null
 };
 
 struct PyDensityWeight {
@@ -2064,19 +2068,31 @@ PYBIND11_MODULE(_core, m)
         })
         .def("name", [](const PyStencilOp& S) { return S.p->name(); });
     m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon,
-                           const std::string& weno_weights) {
+                           const std::string& weno_weights, double teno_epsilon, double teno_cutoff, bool smooth_cutoff,
+                           double teno_steepness, const std::string& slope_limiter, bool inflow) {
         FaceValueOptions o;
         if (reconstruction == "centered") o.reconstruction = FaceReconstruction::Centered;
         else if (reconstruction == "upwind") o.reconstruction = FaceReconstruction::Upwind;
         else if (reconstruction == "weno") o.reconstruction = FaceReconstruction::Weno;
+        else if (reconstruction == "teno") o.reconstruction = FaceReconstruction::Teno;
+        else if (reconstruction == "limited") o.reconstruction = FaceReconstruction::Limited;
         else throw py::value_error("unknown face reconstruction " + reconstruction);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
         o.weno_weights = edge_weno_weights(weno_weights);
+        o.teno_epsilon = teno_epsilon;
+        o.teno_cutoff = teno_cutoff;
+        o.teno_cutoff_kind = smooth_cutoff ? TenoCutoff::Smooth : TenoCutoff::Sharp;
+        o.teno_steepness = teno_steepness;
+        if (slope_limiter == "mc") o.slope_limiter = SlopeLimiter::MonotonizedCentral;
+        else if (slope_limiter == "koren") o.slope_limiter = SlopeLimiter::Koren;
+        else if (slope_limiter == "superbee") o.slope_limiter = SlopeLimiter::Superbee;
+        else throw py::value_error("unknown slope limiter " + slope_limiter);
+        o.inflow = inflow;
         return PyStencilOp{FaceValue::create(density.p, o), {}};
     });
-    m.def("neighbour_extremum", [](const PySpace& density, bool maximum) {
-        return PyStencilOp{NeighbourExtremum::create(density.p, maximum ? Extremum::Maximum : Extremum::Minimum), {}};
+    m.def("neighbour_extremum", [](const PySpace& density, bool maximum, bool inflow) {
+        return PyStencilOp{NeighbourExtremum::create(density.p, maximum ? Extremum::Maximum : Extremum::Minimum, inflow), {}};
     });
     py::class_<PyFluxLimiter>(m, "FluxLimiter")
         .def(py::init([](const PySpace& density) { return PyFluxLimiter{FluxLimiter::create(density.p)}; }))
@@ -2184,6 +2200,30 @@ PYBIND11_MODULE(_core, m)
                                     const PyScalarExpr& dt, const std::optional<PyExpr>& flux,
                                     const std::optional<PyExpr>& carrier, const WallFluxes& walls) {
             return fluxes_tuple(L.p->blend(alpha.e, low.e, high.e, dt.s, flux_carrier(flux, carrier), walls));
+        });
+    py::class_<PyLimitedRate>(m, "LimitedRate")
+        .def(py::init([](const PySpace& functions, const std::string& bounds, const std::string& near, double relaxation,
+                         double lower, double upper, const std::string& evaluation) {
+            LimitedRateOptions o;
+            o.bounds = ratio_bounds(bounds);
+            o.neighbourhood = ratio_neighbourhood(near);
+            o.relaxation = relaxation;
+            o.lower = lower;
+            o.upper = upper;
+            return PyLimitedRate{LimitedRate::create(functions.p, o, composed_options(evaluation))};
+        }))
+        .def("factors", [](const PyLimitedRate& L, const PyExpr& f, const PyExpr& rate, const PyScalarExpr& dt,
+                           const std::optional<PyExpr>& least, const std::optional<PyExpr>& most) {
+            return PyExpr{L.p->factors(f.e, rate.e, dt.s, least ? least->e : Expr(), most ? most->e : Expr())};
+        })
+        .def("node", [](const PyLimitedRate& L, const PyExpr& f, const PyExpr& rate, const PyScalarExpr& dt,
+                        const std::optional<PyExpr>& least, const std::optional<PyExpr>& most,
+                        const std::optional<PyExpr>& reference, const std::optional<PyExpr>& reference_rate) {
+            const auto of = [](const std::optional<PyExpr>& e) { return e ? e->e : Expr(); };
+            return PyExpr{(*L.p)(f.e, rate.e, dt.s, RateSurroundings{of(least), of(most), of(reference), of(reference_rate)})};
+        })
+        .def("apply", [](const PyLimitedRate& L, const PyForm& f, const PyForm& rate, double dt, PyForm& out) {
+            L.p->apply(*f.p, *rate.p, dt, *out.p);
         });
     py::class_<PyRatioLimitedFlux>(m, "RatioLimitedFlux")
         .def(py::init([](const PySpace& density, const std::string& bounds, const std::string& near, double band,
@@ -2674,10 +2714,12 @@ PYBIND11_MODULE(_core, m)
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
                          const PyForm* face_values, int face_order, bool single_pass, bool volume,
-                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume, int gradient_order) {
+                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume, int gradient_order,
+                         const PyLimitedRate* rate_limiter) {
             LieOptions o;
             o.gradient_order = gradient_order;
             if (flux_limiter) o.flux_limiter = flux_limiter->p;
+            if (rate_limiter) o.rate_limiter = rate_limiter->p;
             std::shared_ptr<Form> dt = time_step ? time_step->p : nullptr;
             o.time_step = dt.get();
             o.moving_volume = moving_volume;
@@ -2710,7 +2752,8 @@ PYBIND11_MODULE(_core, m)
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
              py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
              py::arg("single_pass") = true, py::arg("volume") = false, py::arg("flux_limiter") = nullptr,
-             py::arg("time_step") = nullptr, py::arg("moving_volume") = true, py::arg("gradient_order") = 2)
+             py::arg("time_step") = nullptr, py::arg("moving_volume") = true, py::arg("gradient_order") = 2,
+             py::arg("rate_limiter") = nullptr)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })
