@@ -35,6 +35,7 @@ struct ScalarNode {
     std::vector<std::shared_ptr<const ScalarNode>> in;
     std::vector<Expr> forms;     // the forms a leaf reads
     OpPtr mass;                  // inner products: the mass matrix (the Hodge star)
+    bool quadratic = false;      // pairs: the second form is a self-adjoint linear function of the first
     ScalarFn fn = ScalarFn::Exp;
     std::string name;
 };
@@ -139,6 +140,13 @@ ScalarExpr pair(const Expr& a, const Expr& b)
         throw TypeError("pair: " + b.name() + " is a " + to_string(b.space()->type()) + ", not in the dual space of " +
                         a.name() + " (a " + to_string(a.space()->type()) + ")");
     return leaf(ScalarKind::Pair, {a, b}, "<" + a.name() + ", " + b.name() + ">");
+}
+
+ScalarExpr quadratic(const Expr& a, const Expr& Aa)
+{
+    auto n = std::make_shared<ScalarNode>(*pair(a, Aa).node());
+    n->quadratic = true;
+    return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(n)));
 }
 
 ScalarExpr inner(const Expr& a, const Expr& b, const HodgeOptions& scheme)
@@ -589,7 +597,8 @@ struct ComposedFunctional::Impl {
                 // <y0, y1> = sum s y0 y1: d/dy0 = s y1, d/dy1 = s y0.
                 Vec t = work[i]->global_vec();
                 DECLIB_PETSC(VecPointwiseMult(t, leaf_space[i]->signs.v, y[lo[1]]->global_vec()));
-                DECLIB_PETSC(VecAXPY(w[lo[0]]->global_vec(), a, t));
+                DECLIB_PETSC(VecAXPY(w[lo[0]]->global_vec(), n.quadratic ? Scalar(2) * a : a, t));
+                if (n.quadratic) break; // y1 = A y0 with s A symmetric: both parts are s y1
                 DECLIB_PETSC(VecPointwiseMult(t, leaf_space[i]->signs.v, y[lo[0]]->global_vec()));
                 DECLIB_PETSC(VecAXPY(w[lo[1]]->global_vec(), a, t));
                 break;
@@ -1393,7 +1402,9 @@ Expr ComposedFunctional::covector_expression(int j, Linearization kind) const
         case ScalarKind::Pair: {
             const Expr& p = g.outs[static_cast<std::size_t>(lo[0])];
             const Expr& q = g.outs[static_cast<std::size_t>(lo[1])];
-            seed[static_cast<std::size_t>(lo[0])].push_back(scaled(a, (*sign_op(q.space(), p.space(), g.leaf_space[i]))(q)));
+            seed[static_cast<std::size_t>(lo[0])].push_back(
+                scaled(n.quadratic ? Scalar(2) * a : a, (*sign_op(q.space(), p.space(), g.leaf_space[i]))(q)));
+            if (n.quadratic) break;
             seed[static_cast<std::size_t>(lo[1])].push_back(scaled(a, (*sign_op(p.space(), q.space(), g.leaf_space[i]))(p)));
             break;
         }

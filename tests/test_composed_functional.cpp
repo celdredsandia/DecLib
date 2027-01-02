@@ -173,6 +173,47 @@ TEST(ComposedFunctional, GradientIsTheDualFormOfTheCovector)
     EXPECT_LT(test::diff_max(g, g2), 1e-14);
 }
 
+TEST(ComposedFunctional, QuadraticFormsApplyTheirOperatorOnce)
+{
+    // <a, A a> with a self-adjoint A: the value and the gradient of pair(), with no transpose of A in the graph.
+    for (const bool periodic : {true, false}) {
+        const auto M = grid(3, periodic);
+        const auto V = M->space(1, Orientation::Straight);
+        const auto d = ExteriorDerivative::create(V);
+        for (const HodgeOptions& scheme : {HodgeOptions{}, HodgeOptions::galerkin()}) {
+            const auto star = HodgeStar::create(V, scheme);
+            const auto star2 = HodgeStar::create(d->range(), scheme);
+            EXPECT_LT(self_adjoint_defect(*star, test::random_form(V), test::random_form(V)), 1e-14);
+            const Expr a = Expr::argument(V, "a");
+            const Expr da = (*d)(a);
+            const Form x = test::random_form(V);
+            // A scalar function around it, and a quadratic form of an inner node.
+            auto energy = [&](auto form) {
+                return 0.5 * form(a, (*star)(a)) + scalar::sqrt(1.0 + form(da, (*star2)(da)));
+            };
+            const auto Q = ComposedFunctional::create(energy([](const Expr& u, const Expr& v) { return quadratic(u, v); }), {a});
+            const auto P = ComposedFunctional::create(energy([](const Expr& u, const Expr& v) { return pair(u, v); }), {a});
+            EXPECT_LT(rel(Q->value(x), P->value(x)), 1e-13);
+            Form gq = V->dual_space()->zeros(), gp = V->dual_space()->zeros();
+            Q->gradient(x, gq);
+            P->gradient(x, gp);
+            EXPECT_LT(test::diff_max(gq, gp), 1e-12 * gp.norm_max());
+            // The gradient as a graph, and its derivative.
+            const auto G = ComposedOperator::create(Q->gradient_expression(0), {a});
+            const auto H = ComposedOperator::create(P->gradient_expression(0), {a});
+            EXPECT_LT(test::diff_max((*G)(x), gp), 1e-12 * gp.norm_max());
+            const Form v = test::random_form(V);
+            const Form hq = (*G->jacobian(x))(v), hp = (*H->jacobian(x))(v);
+            EXPECT_LT(test::diff_max(hq, hp), 1e-12 * hp.norm_max());
+        }
+    }
+    const auto M = grid(2);
+    const auto V = M->space(1, Orientation::Straight);
+    const Expr a = Expr::argument(V, "a");
+    EXPECT_THROW(static_cast<void>(quadratic(a, a)), TypeError);
+    EXPECT_THROW(static_cast<void>(self_adjoint_defect(*ExteriorDerivative::create(V), V->zeros(), V->zeros())), TypeError);
+}
+
 TEST(ComposedFunctional, SeveralArgumentsAndSharedLeaves)
 {
     const auto M = grid(2, false);

@@ -5562,6 +5562,10 @@ the scalar nodes of the graph. Its leaves reduce forms to numbers,
    * - ``pair(a, b)``
      - :math:`\langle a, b \rangle`, the :cpp:class:`declib::TopologicalPairing`
        (:math:`b` in the dual space of :math:`a`)
+   * - ``quadratic(a, A(a))``
+     - :math:`\langle a, A a \rangle` for a self-adjoint :math:`A`, such as a Hodge star: the
+       value of ``pair(a, A(a))``, with the gradient :math:`2 A a`, for which :math:`A` is applied
+       once. :cpp:func:`declib::self_adjoint_defect` tests an operator.
    * - ``inner(a, b, scheme)``
      - :math:`(a, b) = \langle a, M b \rangle`, the
        :cpp:class:`declib::InnerProduct` of the Hodge star ``scheme``

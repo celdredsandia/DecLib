@@ -3239,6 +3239,7 @@ PYBIND11_MODULE(_core, m)
         return quality_name(derivative_quality(o, l, order));
     });
     m.def("check_adjoint_linear", [](const PyOp& A, const PyForm& v, const PyForm& w) { return check_adjoint(*A.p, *v.p, *w.p); });
+    m.def("self_adjoint_defect", [](const PyOp& A, const PyForm& v, const PyForm& w) { return self_adjoint_defect(*A.p, *v.p, *w.p); });
     m.def("check_adjoint_multi", [](const PyMultiOp& A, const PyMultiForm& v, const PyMultiForm& w) {
         return check_adjoint(*A.p, *v.p, *w.p);
     });
@@ -3288,6 +3289,7 @@ PYBIND11_MODULE(_core, m)
     py::class_<PyScalarExpr>(m, "ScalarExpr")
         .def_static("constant", [](Scalar c) { return PyScalarExpr{ScalarExpr(c)}; })
         .def_static("pair", [](const PyExpr& a, const PyExpr& b) { return PyScalarExpr{pair(a.e, b.e)}; })
+        .def_static("quadratic", [](const PyExpr& a, const PyExpr& b) { return PyScalarExpr{quadratic(a.e, b.e)}; })
         .def_static("inner", [](const PyExpr& a, const PyExpr& b, const py::dict& sch) {
             return PyScalarExpr{inner(a.e, b.e, hodge_options(sch))};
         })
