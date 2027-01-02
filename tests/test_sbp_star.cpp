@@ -141,10 +141,6 @@ TEST(SbpBoundaryStar, Identities)
 
 TEST(SbpBoundaryStar, Errors)
 {
-    const auto M = box(2, 12, GridMapping::straight_on_primal(), 4, UP);
-    const auto B = M->space(0, Orientation::Straight)->boundary_space();
-    EXPECT_THROW((void)BoundaryHodgeStar::create(B, HodgeOptions::high_order(4, HighOrderVariant::Full)), TypeError);
-    EXPECT_THROW((void)BoundaryHodgeStar::create(B, HodgeOptions::high_order(4, HighOrderVariant::Pam)), TypeError);
     const auto short_axis = test::make_box_manifold(2, {9, 12, 1}, {1, 1, 1}, {false, false, false},
                                                     GridMapping::straight_on_primal(), 3, {UP, UP, UP});
     EXPECT_THROW((void)BoundaryHodgeStar::create(short_axis->space(0, Orientation::Straight)->boundary_space(), sbp(4)),

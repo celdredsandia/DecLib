@@ -341,7 +341,8 @@ stars they are wrong by :math:`O(1)` in the rows next to a wall, and the largest
 error of a mixed 1-form problem does not fall with the grid. With ``natural_load``
 those stars have the rates they have with essential data, on curved walls too.
 The weight is part of the data, so coefficients need nothing more. The ``Pam``
-and ``Full`` high-order stars have no boundary star and are refused.
+and ``Full`` high-order stars take natural data too, on rectilinear grids only,
+as their stars of the domain.
 
 With nonzero data the solution converges at second order in the
 :math:`L^2` and max norms for forms hosted on the primal complex with

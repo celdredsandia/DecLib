@@ -82,17 +82,34 @@ void check_sbp_boundary(const DiscreteManifold& M, int order)
     }
 }
 
+// The Pam and Full stars: a rectilinear grid, with room for the two closure
+// blocks of a shifted axis (as the star of the domain).
+void check_high_order_boundary(const DiscreteManifold& M, int order)
+{
+    const auto axes = stag::axis_grids(M.geometry());
+    if (!axes) throw TypeError("BoundaryHodgeStar: the Pam and Full high-order stars need a rectilinear geometry");
+    if (order != 4 && order != 6) throw TypeError("BoundaryHodgeStar: the high-order star has order 4 or 6");
+    const int min_cells = order == 4 ? 10 : 12;
+    for (int a = 0; a < M.dimension(); ++a)
+        if ((*axes)[a].shifted() && (*axes)[a].N < min_cells)
+            throw TypeError("BoundaryHodgeStar: the high-order star of order " + std::to_string(order) +
+                            " needs at least " + std::to_string(min_cells) +
+                            " cells along an axis with a shifted layout, not " + std::to_string((*axes)[a].N));
+}
+
 // @throws TypeError where the boundary space @p B has no star of @p options.
 void check_boundary_options(const FormSpace& B, const HodgeOptions& options)
 {
     const HodgeScheme scheme = options.scheme;
     const bool sbp = scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp;
     if (scheme != HodgeScheme::Diagonal && scheme != HodgeScheme::Galerkin &&
-        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged && !sbp &&
-        scheme != HodgeScheme::Collocation)
+        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged &&
+        scheme != HodgeScheme::HighOrder && scheme != HodgeScheme::Collocation)
         throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric, "
-                        "MetricAveraged, Collocation or HighOrder with the Sbp variant");
+                        "MetricAveraged, Collocation or HighOrder");
     if (sbp && !options.is_diagonal()) check_sbp_boundary(B.manifold(), options.effective_order());
+    if (scheme == HodgeScheme::HighOrder && !sbp && !options.is_diagonal())
+        check_high_order_boundary(B.manifold(), options.effective_order());
     if (scheme == HodgeScheme::Collocation) {
         const SpacePtr D = dynamic_cast<const BoundaryFormSpace&>(B).domain_space();
         detail::check_collocation(D->dm(), B.manifold().geometry(), options.effective_order());
@@ -217,7 +234,12 @@ std::string BoundaryHodgeStar::name() const
     case HodgeScheme::MetricAveraged: s += "_ma"; break;
     case HodgeScheme::Collocation: s += "_colloc" + std::to_string(options_.effective_order()); break;
     case HodgeScheme::HighOrder:
-        if (!options_.is_diagonal()) s += "_ho" + std::to_string(options_.effective_order()) + "_sbp";
+        if (!options_.is_diagonal()) {
+            s += "_ho" + std::to_string(options_.effective_order());
+            s += options_.variant == HighOrderVariant::Sbp   ? "_sbp"
+                 : options_.variant == HighOrderVariant::Pam ? "_pam"
+                                                             : "_full";
+        }
         break;
     default: break;
     }

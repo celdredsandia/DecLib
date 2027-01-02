@@ -940,6 +940,13 @@ private:
  * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
+ * **Pam and Full.** HodgeScheme::HighOrder with these variants gives on each
+ * face \f$F\f$ of a rectilinear grid the star of \f$F\f$ of the same
+ * variant: the one-dimensional factors of the domain star along the
+ * tangential axes, with its truncation or closures at the edges of the face,
+ * times \f$|\sigma'_F| / |\sigma|\f$. Boundary 0-forms of Pam, and every
+ * form in 1D, have the diagonal ratio above.
+ *
  * **MGD stars.** HodgeScheme::Galerkin of order 4 or 6 (HodgeOptions::mgd)
  * gives, on each face \f$F\f$, the mimetic Galerkin difference mass matrix
  * of degree \f$p = \text{order} - 1\f$ of \f$F\f$ as an

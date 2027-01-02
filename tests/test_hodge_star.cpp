@@ -76,9 +76,10 @@ TEST(HodgeStar, UnsupportedSchemes)
 {
     const auto M = test::make_manifold(2, 4, true);
     EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(3)), TypeError);
-    // The boundary star has no high-order scheme.
-    EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(4)),
+    // The boundary star has the same orders.
+    EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(3)),
                  TypeError);
+    EXPECT_NO_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(4)));
 }
 
 // ------------------------------------------------------------ high-order stars
@@ -454,6 +455,7 @@ TEST(HighOrderHodgeStar, Errors)
     HodgeOptions bad = HodgeOptions::high_order(4);
     bad.order = 3;
     EXPECT_THROW((void)HodgeStar::create(V, bad), TypeError);
+    EXPECT_THROW((void)BoundaryHodgeStar::create(V->boundary_space(), bad), TypeError);
     const auto w = Material::constant(M->geometry_ptr(), 2.0);
     EXPECT_THROW((void)HodgeStar::create(V, HodgeOptions::high_order(4), w), TypeError);
     // Order 6 needs a stencil width of 2.
@@ -471,6 +473,70 @@ TEST(HighOrderHodgeStar, Errors)
             EXPECT_NO_THROW((void)HodgeStar::create(V0, HodgeOptions::high_order(4)));
         EXPECT_THROW((void)HodgeStar::create(V0, HodgeOptions::high_order(6)), TypeError);
     }
+}
+
+// The boundary star of Pam and Full is the star of each face: on the cells of
+// the walls it is the star of the domain over that of the diagonal scheme,
+// because the normal factor of a wall cell is the same in both. Symmetric,
+// positive, assembled = applied, and star star = (-1)^{k(n-1-k)} with its inverse.
+TEST(HighOrderHodgeStar, BoundaryStar)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : ho_grids) {
+                if (g.periodic[0]) continue;
+                const auto M = ho_manifold(n, m, 2, g);
+                const Orientation o = m == GridMapping::straight_on_primal() ? Orientation::Straight : Orientation::Twisted;
+                for (int order : {4, 6})
+                    for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full})
+                        for (int k = 0; k < n; ++k) {
+                            HodgeOptions h = HodgeOptions::high_order(order, v);
+                            h.sparse_from.fill(Complex::Primal); // the star of the domain as a matrix
+                            h.inverse_solver.rtol = 1e-14;
+                            const std::string what = std::string(g.name) + " " + ho_label(n, m, o, k, h, false);
+                            const auto V = M->space(k, o);
+                            const auto B = V->boundary_space();
+                            const auto s = BoundaryHodgeStar::create(B, h);
+                            const auto T = Trace::create(V);
+                            const Form a = test::random_form(B), b = test::random_form(B);
+                            const Form sa = (*s)(a);
+
+                            // Row by row against the domain: (star / diagonal star of 1), which drops signs and sizes.
+                            const auto E = transpose(OpPtr(T));
+                            Form one = B->zeros();
+                            one.fill(1);
+                            auto on_walls = [&](const HodgeOptions& opt, const Form& x) {
+                                const auto S = HodgeStar::create(V, opt);
+                                return (*T)((*layout_identity(S->range(), V))((*S)((*E)(x))));
+                            };
+                            const Form wa = on_walls(h, a), w1 = on_walls(HodgeOptions(), one);
+                            const Form d1 = (*BoundaryHodgeStar::create(B))(one);
+                            Vec left, right;
+                            VecDuplicate(sa.global_vec(), &left);
+                            VecDuplicate(wa.global_vec(), &right);
+                            VecPointwiseDivide(left, sa.global_vec(), d1.global_vec());
+                            VecPointwiseDivide(right, wa.global_vec(), w1.global_vec());
+                            VecAXPY(left, -1, right);
+                            PetscReal off;
+                            VecNorm(left, NORM_INFINITY, &off);
+                            VecDestroy(&left);
+                            VecDestroy(&right);
+                            EXPECT_LT(off, 1e-12) << what;
+
+                            const auto P = BoundaryTopologicalPairing::create(B);
+                            const Real ab = (*P)(a, (*s)(b)), ba = (*P)(b, sa);
+                            EXPECT_NEAR(ab, ba, 1e-10 * (std::abs(ab) + 1)) << what;
+                            EXPECT_GT((*P)(a, sa), 0) << what;
+                            Mat A = s->assemble();
+                            Form z = s->range()->zeros();
+                            MatMult(A, a.global_vec(), z.global_vec());
+                            MatDestroy(&A);
+                            EXPECT_LT(test::diff_max(z, sa), 1e-12) << what;
+                            Form back = (*BoundaryHodgeStar::create(s->range(), h))(sa);
+                            back.axpy((k * (n - 1 - k)) % 2 ? 1 : -1, a);
+                            EXPECT_LT(back.norm_max(), 1e-8) << what;
+                        }
+            }
 }
 
 // On bounded grids of the uniform layouts the symmetric truncation keeps
