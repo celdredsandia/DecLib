@@ -87,6 +87,35 @@ struct LocalRange {
     bool outside = false;  // whole cells: cover the ratios of the exterior values where they enter through a wall
 };
 
+// The widening of one side of a local range (`low` for the minimum) that RatioBounds::Relaxed or RatioBounds::SmoothExtrema
+// makes of the five values v along an axis, v[2] the point's own, before the factor: zero where a value that it needs is
+// missing, gone(k) >= 0.
+template <class Gone>
+[[nodiscard]] StencilValue widening(Stencil& s, RatioBounds bounds, bool low, const std::array<StencilValue, 5>& v, Gone&& gone)
+{
+    namespace sm = stencil_math;
+    const StencilValue zero = s.constant(0);
+    const auto second = [&](std::size_t k) { return v[k - 1] - 2.0 * v[k] + v[k + 1]; };
+    // `inside` where the values at the places first to last (0 to 4) exist, else zero.
+    const auto where = [&](int first, int last, StencilValue inside) {
+        for (int k = first; k <= last; ++k)
+            if (k != 2) inside = sm::select(gone(k), zero, inside);
+        return inside;
+    };
+    if (bounds == RatioBounds::Relaxed)
+        return sm::max(sm::max(where(0, 2, sm::abs(second(1))), where(1, 3, sm::abs(second(2)))), where(2, 4, sm::abs(second(3))));
+    // The formulas of RatioBounds::SmoothExtrema.
+    StencilValue rise = zero, fall = zero;
+    for (std::size_t k = 0; k < 4; ++k) {
+        rise = sm::max(rise, v[k + 1] - v[k]);
+        fall = sm::max(fall, v[k] - v[k + 1]);
+    }
+    const StencilValue least = sm::min(rise, fall);
+    const StencilValue mn = sm::min(sm::min(second(1), second(2)), second(3));
+    const StencilValue mx = sm::max(sm::max(second(1), second(2)), second(3));
+    return where(0, 4, sm::min(sm::max(zero, low ? 2.0 * mn - mx : mn - 2.0 * mx), least));
+}
+
 // True if cells of `density` that no wall cuts have a wall beside them: whole cells of a grid with a bounded axis.
 [[nodiscard]] bool has_whole_cells_at_walls(const SpacePtr& density);
 

@@ -2167,7 +2167,8 @@ in the units of :math:`u^b`. Far from :math:`u^b = 0` compared with
 :math:`\delta` both smooth switches pick one side (``Tanh`` to round-off
 once :math:`|u| \gtrsim 20\delta`, ``Algebraic`` with algebraic tails).
 Both one-sided reconstructions have the scheme's order, so a smooth switch
-keeps it. The upwind reconstruction stays linear in the form; WENO weights
+keeps it. The upwind reconstruction stays linear in the form (without limits
+of its product correction, see `Bound-preserving limiters`_); WENO weights
 are still taken per side. The centered reconstruction ignores the switch,
 and on a non-periodic boundary the inflow or outflow choice still follows
 the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
@@ -2235,10 +2236,13 @@ imports is not negative and what it exports is at most :math:`\kappa` times
 its density, so a forward Euler step keeps nonnegative densities
 nonnegative if :math:`\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le
 |c|` in every cell, and strong-stability-preserving Runge–Kutta methods
-inherit the bound. The upwind reconstruction keeps it already at velocity
-order 2 and gets no limiter (the product correction of the higher velocity
-orders, below, is then not limited either); the centered reconstruction is
-not upwind-biased and throws ``TypeError``.
+inherit the bound. The face values of the upwind reconstruction keep it by
+themselves, so at velocity order 2 nothing is limited and the scheme stays
+linear in the form. The product correction of the higher velocity orders
+(below) does not keep it and is clipped, as for the other reconstructions:
+with a ``FaceBound`` or a mixing ratio the upwind scheme is then nonlinear in
+the form, with the derivatives of the active branch. The centered
+reconstruction is not upwind-biased and throws ``TypeError``.
 
 **Mixing ratio** (:cpp:struct:`declib::MixingRatio`, passed to
 ``InteriorProduct::create`` or as ``LieOptions::mixing_ratio``): a density
@@ -2363,8 +2367,10 @@ reconstruction. ``lower`` and ``upper`` add global bounds of
 ``FaceBound`` is needed. On a mapped geometry the operator takes the path of
 ``ExtrusionOptions::geometric_carrier``: physical densities moved by the
 physical flux. At velocity order 6 the product correction is that of order 4,
-as with a face bound. The upwind reconstruction gets no limiter and keeps the
-bounds at velocity order 2. Not with a reference state (``TypeError``).
+as with a face bound. Of the upwind reconstruction only that correction is
+limited: its face values keep the bounds by themselves. With an offset
+reference the deviation is reconstructed and the whole density bounded
+(`Limiters with a reference`_).
 Densities on the dual complex of a bounded grid: :ref:`Cells cut by walls
 <bounds-in-cut-cells>`.
 
@@ -2455,7 +2461,7 @@ so :math:`f_{v_0}` moves towards :math:`f_{v_1}` at most and stays in the range.
 On mapped grids :math:`D` is taken along the coordinate line of the reference grid.
 Without a face bound, for the plain upwind scheme too, the
 extrapolated value is used as it is, and :math:`f` can leave its range at such a
-vertex.
+vertex. (``LieOptions::rate_limiter``, below, bounds it there too.)
 
 Measured (``tools/studies/local-bounds/FINDINGS.md``, section 3; WENO5 at
 velocity order 2, 0-forms with the shapes of the table below on
@@ -2507,6 +2513,79 @@ more accurate for shapes with jumps, with or without a bound.
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.SMOOTH_EXTREMA)
    L = dl.LieDerivative(X, V0, s)
+
+*With the time step.* A 0-form has no fluxes to conserve, so nothing ties the axes together: the whole rate
+:math:`R = L_X f` can be limited at each point by the range :math:`[m, M]` of *all* its neighbours.
+:cpp:class:`declib::LimitedRate` does that for a step of the size :math:`\Delta t`,
+
+.. math::
+
+   \hat R = \theta R = \min\Bigl(\max\Bigl(R,\ -\frac{M - f}{\Delta t}\Bigr),\ \frac{f - m}{\Delta t}\Bigr),
+
+so :math:`f - \Delta t\, \hat R` stays in :math:`[m, M]` for every scheme and every :math:`\Delta t`, and so does each stage of a
+strong-stability-preserving Runge-Kutta method. Up to the full Courant number, :math:`\Delta t \sum_b |u^b| / h_b \le 1`, the
+upwind rate is inside these bounds, so there is always room for a consistent one; with longer steps the values stay bounded
+and the transport is wrong. ``LieOptions::rate_limiter`` and ``LieOptions::time_step`` put it into the Lie derivative:
+
+.. code-block:: cpp
+
+   LimitedRateOptions b;
+   b.bounds = RatioBounds::SmoothExtrema;                     // default: RatioBounds::Local, the strict range
+   const auto limiter = LimitedRate::create(V0, b);
+   Form dt = limiter->steps()->form(std::array<Scalar, 1>{0.01});
+   LieOptions o;
+   o.rate_limiter = limiter;
+   o.time_step = &dt;
+   auto L = LieDerivative::create(X, V0, ExtrusionScheme::weno(5), o);
+
+.. code-block:: python
+
+   limiter = dl.LimitedRate(V0, bounds=dl.RatioBounds.SMOOTH_EXTREMA)
+   L = dl.LieDerivative(X, V0, dl.ExtrusionScheme.weno(5), rate_limiter=limiter, time_step=0.01)
+   L.time_step.fill(0.005)                                    # a new step
+   rate = limiter(f, advection + reaction, dt)                # any other rate, on forms or in a graph
+
+The options are those of the densities: the rule of the bounds (``RatioBounds``, with the widening of
+``SmoothExtrema`` and ``Relaxed`` from the values of :math:`f` along each axis), the neighbourhood (``Star``, or ``Block`` with the points
+across the corners) and bounds ``lower`` and ``upper`` of all values. Next to a wall that the flow enters through, the exterior value
+beside a point counts as a neighbour. With a reference state the local bounds are those of the deviation, and the
+reference moves as without a limiter; ``lower`` and ``upper`` bound :math:`f` itself. :math:`d\, L_X f` is then the derivative of the
+limited rate: transport :math:`df` by it, not by a Lie derivative of 1-forms, to keep the two consistent.
+
+The same runs as above, with WENO5 and no face bound:
+
+.. list-table:: 0-forms with ``LieOptions::rate_limiter``
+   :header-rows: 1
+
+   * - Bounds
+     - Rotation
+     - Range
+     - Deformation
+     - Jiang-Shu
+     - Order (L1, max)
+   * - ``Local``, ``Star``
+     - 0.283
+     - 0 to 0.978
+     - 0.312
+     - 0.0500
+     - 2.4, 1.6
+   * - ``Local``, ``Block``
+     - 0.274
+     - 0 to 0.985
+     - 0.303
+     - 0.0500
+     - 2.4, 1.6
+   * - ``SmoothExtrema``, ``Star``
+     - 0.271
+     - -0.0003 to 0.986
+     - 0.294
+     - 0.0369
+     - 5.0, 5.0
+
+The strict bounds cost 7 to 10% of the L1 error of WENO5 in 2D (9% at 0.95 of the full Courant number of
+the rotation) in place of the 32 to 35% of ``Monotone``, and less than
+``FaceBound::SmoothExtrema``, which is no strict bound. In 1D, with one axis and one upwind neighbour, they gain little.
+``FaceBound`` remains the choice without a time step: steady states, and implicit steps.
 
 .. _choosing-local-bounds:
 
@@ -3572,6 +3651,26 @@ walls as :ref:`described there <references-in-cut-cells>`):
   is clipped. ``FaceBound::Positive`` then bounds the carrier's face values
   as without a reference; with both bounds infinite it throws
   ``TypeError``.
+- Local bounds of a density (``MixingRatio::volume()``) with an offset
+  reference. The ratio is the whole density :math:`\sigma_c = \alpha_c / |c|`
+  and the reference's ratios are its densities, so the clip starts from
+  :math:`r_f + w_u` where that lies in the interval of the neighbours' range,
+  from :math:`\sigma_u` otherwise. Each Euler step keeps the whole density in
+  that range, under the time step without a reference, while the
+  reconstruction reads the deviation: a depth over topography keeps the face
+  values :math:`r_f + c` of a lake at rest and gets no new extrema.
+  ``lower = 0`` makes it nonnegative. The product correction is that of the
+  whole density, as with an offset reference and no bounds; the centered faces
+  of the reference and the supplied ones are both taken. The bounds are always
+  on (the local ones need no finite ``lower`` or ``upper``).
+
+  The bounds are those of the density and do not know the reference, so they
+  act on the reference too where its own face values leave them: at every
+  extremum of a hilly bottom with ``RatioBounds::Local``, which then loses the
+  balance there. ``SmoothExtrema`` with ``ratio_relaxation = 1`` keeps the lake
+  over extrema that the grid resolves (the default 0.5 is just short of what
+  centered faces need), and ``Global`` with ``lower = 0`` over any bottom that
+  is wet.
 
 A limited face value is written as weights over the deviation plus a
 constant per face, frozen together and computed in one pass of the kernel
@@ -3808,7 +3907,8 @@ statements), and its matrix is generated as well.
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
-- centered and upwind (linear);
+- centered and upwind (linear; not upwind with a face bound or a mixing ratio
+  above velocity order 2, whose product correction is clipped);
 - without a face bound: every WENO weight rule (Jiang–Shu, Z, Z+,
   central-upwind), the adaptive-order rules, and TENO with
   ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip and
@@ -4033,12 +4133,13 @@ default, see `Defaults`_):
        smallest real mixing without overshooting (:math:`l_r` 7.2e-5,
        :math:`l_o` 0).
    * - Bounded 0-forms
-     - ``FaceBound::SmoothExtrema``, or ``FaceBound::Monotone`` for a strict
-       local minimum and maximum principle; a mixing ratio of a density
+     - ``LieOptions::rate_limiter`` with an explicit step, strict or with
+       ``RatioBounds::SmoothExtrema``; ``FaceBound::SmoothExtrema`` or
+       ``FaceBound::Monotone`` without one; a mixing ratio of a density
        where there is one
      - :ref:`Local bounds of a 0-form <local-bounds-of-a-0-form>`: rotation
-       L1 0.310 and 0.358 against 0.264 without a bound, no value outside
-       the initial range.
+       L1 0.283 with the strict bounds of the rate, 0.310 and 0.358 with the
+       face bounds, against 0.264 without a bound.
    * - Implicit time stepping
      - A differentiable rule (``is_differentiable_in_form()``): WENO5-Z or
        WENO7-Z with the fixed :math:`\epsilon` on pencils, the Z weights on
@@ -4258,7 +4359,8 @@ exactly for every scheme: closed forms stay closed.
 - :cpp:func:`declib::lie_derivative` returns :math:`L_X` as a
   :cpp:class:`declib::LinearOperator`, with matrices, for the schemes that
   are linear in the form: centered and upwind
-  (``InteriorScheme::is_linear_in_form``). It throws for WENO.
+  (``InteriorScheme::is_linear_in_form``). It throws for WENO, and for upwind
+  with a face bound above velocity order 2.
 
 Both hold :math:`X` by reference and follow its changes; with upwind the
 upwind side follows the sign of :math:`X`. On 0-forms, where
@@ -6244,7 +6346,7 @@ interpolates the velocity between the faces, and the step that keeps a density n
 Where walls meet on those layouts the limited closure takes the velocity of the cut faces themselves, so there it differs
 from the closure without a limiter.
 
-*Limits.* ``MixingRatio::volume()`` with a reference throws ``TypeError``, as elsewhere. ``WallFlux`` needs a
+*Limits.* ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
 is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``, ``CutCellReferences.*``.
 
@@ -6281,7 +6383,10 @@ produce. Start from the field that has to stay in bounds:
    * - No value outside those around it, in every step
      - Any of the above
      - ``RatioBounds::Local``
-   * - 0-form
+   * - 0-form, explicit SSP method
+     - ``LieOptions::rate_limiter`` or :cpp:class:`declib::LimitedRate`
+     - ``RatioBounds::SmoothExtrema``, ``lower`` and ``upper`` where the values have limits
+   * - 0-form without a time step
      - ``FaceBound::SmoothExtrema``; ``FaceBound::Monotone`` for the strict bound
      - none
    * - Potential vorticity of a TRiSK model
@@ -6327,6 +6432,9 @@ in the step, :math:`\kappa` = ``bound_kappa`` (default 2) and :math:`c` = ``rati
    * - ``LimitedFlux``, ``LieOptions::flux_limiter``
      - in the range of the neighbourhood; with ``low_order_range`` in that of the neighbours' neighbours
      - :math:`C_i \le 1`
+   * - ``LimitedRate``, ``LieOptions::rate_limiter``
+     - in the range of the neighbourhood
+     - any; consistent for :math:`\Delta t \sum_b |u^b| / h_b \le 1`
    * - ``FaceBound::Monotone``
      - in the range of the vertex and its upwind neighbours
      - :math:`\kappa\, \Delta t \sum_b |u^b| / h_b \le 1`

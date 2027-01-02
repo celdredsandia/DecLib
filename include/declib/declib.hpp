@@ -48,6 +48,7 @@
 #include "declib/operators/boundary_nodes.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/proxy.hpp"
+#include "declib/operators/rate_limiter.hpp"
 #include "declib/operators/skew.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/operators/trace.hpp"

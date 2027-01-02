@@ -220,8 +220,21 @@ f_v' = \Bigl(1 - \Delta t \sum_b \frac{|u^b|\, r_b}{h_b}\Bigr) f_v
 a convex combination. $\square$
 
 Nothing is asked of the divergence of $X$, and $h_b$ and $u^b$ can be those of the reference grid of a mapped
-geometry. The bound works axis by axis: there is no wider neighbourhood to choose, which is why it
+geometry. The bound works axis by axis and knows only the upwind neighbour of each, which is why it
 costs more accuracy than that of a density.
+
+**The whole rate, with the time step.** No conservation law ties the value at $v$ to what its neighbours do, so the rate
+$R = L_X f$ can be limited as a whole. With $[m, M]$ the range of $f$ over $v$ and all its neighbours, `LimitedRate` takes the point of
+$[-(M - f_v), f_v - m] / \Delta t$ nearest to $R$, which is $\theta R$ with $\theta \in [0, 1]$ since the interval contains 0.
+
+**Lemma 4.** $f_v - \Delta t\, \theta R \in [m, M]$ for every $R$ and $\Delta t$, and no smaller change of $R$ has this property. The
+upwind rate, and every rate that `FaceBound::Monotone` with $\kappa = 1$ lets through, has $\theta = 1$ if
+$\Delta t \sum_b |u^b| / h_b \le 1$.
+
+*Proof.* The first part is the definition of the interval. The second is Lemma 3 with $\kappa = 1$. $\square$
+
+An accurate rate with the order of the reconstruction is thus changed only where its own Euler step would leave the range, at
+extrema and next to jumps.
 
 ## Smooth extrema
 
@@ -283,6 +296,7 @@ $C$ is the part of its volume (or of its carrier) that a cell gives away in a fo
 | `LimitedFlux` | density over moving volume, or ratio | star or block | $C \le 1$ |
 | `LimitedFlux`, `low_order_range` | the same | neighbours of neighbours | $C \le 1$ |
 | `FaceBound::Monotone` | 0-form | vertex and upwind neighbours | $\kappa\, \Delta t \sum_b \lvert u^b\rvert / h_b \le 1$ |
+| `LimitedRate` | 0-form | star or block | any |
 | `EdgeBound::Positive` | thickness | $\ge 0$ | $\kappa C \le 1$ |
 | `EdgeBound::Local` | thickness over moving volume; $q$ with `Accurate` | star or block | $(1 + c)\, C \le 1$ |
 
@@ -308,7 +322,8 @@ smooth data in $L_1$ and in the maximum norm.
 
 | Other fields, rotation | no limiter | strict, `Axis` | strict, `Star` | `SmoothExtrema`, `Star` |
 |---|---|---|---|---|
-| 0-form | 0.264 | 0.358 | | 0.310 |
+| 0-form, `FaceBound` | 0.264 | 0.358 | | 0.310 |
+| 0-form, `LimitedRate` | 0.264 | | 0.283 | 0.271 |
 | thickness of `MassFluxRatio` | 0.196 | 0.251 | 0.224 | 0.206 |
 | potential vorticity of `TriskQ` | 0.205 | 0.265 | 0.236 | 0.219 |
 

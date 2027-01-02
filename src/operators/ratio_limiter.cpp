@@ -145,29 +145,8 @@ std::shared_ptr<const StencilOperator> local_bound(const Cells& c, const SpacePt
                 if (o.axis >= 0 && b != o.axis) continue;
                 std::array<StencilValue, 5> v;
                 for (int k = 0; k < 5; ++k) v[static_cast<std::size_t>(k)] = k == 2 ? own : value(0, Cells::along(b, k - 2));
-                const auto second = [&](std::size_t k) { return v[k - 1] - 2.0 * v[k] + v[k + 1]; };
-                // `inside` where the cells at the places first to last (0 to 4) exist, else zero.
-                const auto where = [&](int first, int last, StencilValue inside) {
-                    for (int k = first; k <= last; ++k)
-                        if (k != 2 || carried) inside = sm::select(missing(0, Cells::along(b, k - 2)), zero, inside);
-                    return inside;
-                };
-                StencilValue w;
-                if (o.bounds == RatioBounds::Relaxed) {
-                    w = sm::max(sm::max(where(0, 2, sm::abs(second(1))), where(1, 3, sm::abs(second(2)))),
-                                where(2, 4, sm::abs(second(3))));
-                } else {
-                    // The formulas of RatioBounds::SmoothExtrema.
-                    StencilValue rise = zero, fall = zero;
-                    for (std::size_t k = 0; k < 4; ++k) {
-                        rise = sm::max(rise, v[k + 1] - v[k]);
-                        fall = sm::max(fall, v[k] - v[k + 1]);
-                    }
-                    const StencilValue least = sm::min(rise, fall);
-                    const StencilValue mn = sm::min(sm::min(second(1), second(2)), second(3));
-                    const StencilValue mx = sm::max(sm::max(second(1), second(2)), second(3));
-                    w = where(0, 4, sm::min(sm::max(zero, low ? 2.0 * mn - mx : mn - 2.0 * mx), least));
-                }
+                StencilValue w = widening(s, o.bounds, low, v, [&](int k) { return missing(0, Cells::along(b, k - 2)); });
+                if (carried) w = sm::select(missing(0, here), zero, w);
                 wider = sm::max(wider, w);
             }
             bound = low ? bound - o.relaxation * wider : bound + o.relaxation * wider;

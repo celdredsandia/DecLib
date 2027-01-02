@@ -397,6 +397,7 @@ struct IxGrid {
     // Average over the target of u^b times the density: 0 the product of the
     // averages, 1 fourth order, 2 sixth order (velocity order 6 on pencils).
     int product = 0;
+    bool product_faces = false; // some group of faces has an axis of that average
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
     Real h[3] = {0, 0, 0}; // grid spacing on rectilinear geometries, 0 otherwise

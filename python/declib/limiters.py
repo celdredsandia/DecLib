@@ -1,4 +1,4 @@
-r"""Bounds for densities that move by face fluxes inside a time step.
+r"""Bounds for densities that move by face fluxes, and for 0-forms, inside a time step.
 
 A density :math:`a` carried with the mass :math:`h` by one mass flux :math:`F` (integrated over the step),
 :math:`h_1 = h_0 - \tilde d F` and :math:`a_1 = a_0 - \tilde d (\sigma F)`, keeps
@@ -11,7 +11,7 @@ leaves (:class:`FaceValue`), the outflow of :math:`F` is at most what each cell 
 :class:`LimitedFlux` does the whole for two given fluxes of a density: a high-order flux limited so that a step of
 a given size keeps the density within the range of its neighbours. :class:`RatioLimitedFlux` clips the ratio of two
 fluxes with no time step. On dual cells that walls cut, :class:`WallFlux` gives what passes through the walls, and both
-limit that too.
+limit that too. :class:`LimitedRate` limits the rate of change of a 0-form, which has no fluxes, point by point.
 
 Examples
 --------
@@ -50,7 +50,7 @@ from declib.operators import RatioBounds, RatioNeighbourhood, WenoWeights
 from declib.stencil import StencilOperator
 
 __all__ = ["DonorCellFlux", "Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedExchange", "LimitedFlux",
-           "LimitedFluxes", "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
+           "LimitedFluxes", "LimitedRate", "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
 
 
 def _node(impl, space: FormSpace, refs: tuple, inputs):
@@ -641,3 +641,88 @@ class LimitedFlux:
         """
         return self._call("blend_node", alpha, low, high, dt, carrier_flux, carrier, walls, reference, reference_flux,
                           reference_walls)
+
+
+class LimitedRate:
+    r"""The rate of change of a 0-form, limited point by point so that a step keeps it within local bounds.
+
+    Mirror of :cpp:class:`declib::LimitedRate`. For a 0-form :math:`f`, its rate :math:`R` (such as :math:`L_X f`) and a step
+    :math:`\Delta t`, the limited rate is :math:`\theta R` with
+
+    .. math::
+
+       \theta = \begin{cases} \min(1, (f - m) / (\Delta t\, R)) & R > 0, \\
+                              \min(1, (M - f) / (-\Delta t\, R)) & R < 0, \end{cases}
+
+    and :math:`[m, M]` the range of :math:`f` over a point and its neighbours, so :math:`f - \Delta t\, \theta R` stays in it
+    whatever the rate and the step are. ``LieDerivative(..., rate_limiter=...)`` uses it for the transport of a 0-form.
+
+    Parameters
+    ----------
+    functions : FormSpace
+        Scalar 0-forms of a structured grid, on either complex.
+    bounds : ~declib.operators.RatioBounds, default ``RatioBounds.LOCAL``
+        How the bounds of a point follow from the values before the step. ``RELAXED`` and ``SMOOTH_EXTREMA`` need a
+        topology stencil width of at least 2.
+    neighbourhood : ~declib.operators.RatioNeighbourhood, default ``RatioNeighbourhood.STAR``
+        The points that bound a point: ``STAR`` (those along the axes) or ``BLOCK``.
+    relaxation : float, default 0.5
+        The factor of the widening of ``RELAXED`` and ``SMOOTH_EXTREMA``.
+    lower, upper : float, optional
+        Bounds of all values, which also cut the local bounds; ``RatioBounds.GLOBAL`` needs one of them.
+    evaluation : str, optional
+        ``"compiled"`` or ``"pernode"``, for calls on forms.
+
+    Raises
+    ------
+    TypeError
+        For another space, and for options that do not fit together.
+    """
+
+    def __init__(self, functions: FormSpace, bounds: RatioBounds = RatioBounds.LOCAL,
+                 neighbourhood: RatioNeighbourhood = RatioNeighbourhood.STAR, relaxation: float = 0.5,
+                 lower: float = -math.inf, upper: float = math.inf, evaluation: str | None = None):
+        self._impl = _core.LimitedRate(functions._impl, bounds.value, neighbourhood.value, relaxation, lower, upper,
+                                       evaluation or "")
+        self.functions = functions
+        self.steps = GlobalSpace(functions.manifold, 1)
+        self.bounds = bounds
+        self.neighbourhood = neighbourhood
+
+    def _node(self, name, f, rate, dt, *around):
+        from declib.composed import Expr, ScalarExpr, component
+
+        step = component(dt, 0) if isinstance(dt, Expr) else ScalarExpr._of(dt)
+        inputs = [e for e in (f, rate, step, *around) if e is not None]
+        node = getattr(self._impl, name)(f._impl, rate._impl, step._impl, *(None if e is None else e._impl for e in around))
+        return _node(node, self.functions, (self,), inputs)
+
+    def __call__(self, f, rate, dt, entering=None, reference=None, reference_rate=None):
+        r"""The limited rate.
+
+        Parameters
+        ----------
+        f, rate : Form or ~declib.composed.Expr
+            The 0-form and its rate: both forms, or both expressions for a node of their graph.
+        dt : float, ~declib.composed.ScalarExpr or ~declib.composed.Expr
+            The time step. In a graph it may be a scalar expression, or an expression of :attr:`steps`, and the
+            node is differentiable in it.
+        entering : tuple of ~declib.composed.Expr, optional
+            The smallest and the largest value that enters through the walls beside each point, :math:`f` itself where
+            nothing enters, for expressions: the range of a point covers them.
+        reference, reference_rate : ~declib.composed.Expr, optional
+            A reference state and its rate, which passes whole, for expressions: the local bounds are those of the
+            deviation from it, and ``entering`` holds deviations; ``lower`` and ``upper`` bound the 0-form.
+        """
+        least, most = (None, None) if entering is None else entering
+        if isinstance(f, Form):
+            if any(e is not None for e in (least, reference, reference_rate)):
+                raise TypeError("LimitedRate: entering values and a reference state need expressions, not forms")
+            out = self.functions.zeros()
+            self._impl.apply(f._impl, rate._impl, float(dt), out._impl)
+            return out
+        return self._node("node", f, rate, dt, least, most, reference, reference_rate)
+
+    def factors(self, f, rate, dt, entering=None):
+        r"""The factors :math:`\theta`, a 0-form, as an expression of the arguments of a call."""
+        return self._node("factors", f, rate, dt, *((None, None) if entering is None else entering))

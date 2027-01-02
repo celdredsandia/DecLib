@@ -2071,7 +2071,8 @@ class ExtrusionScheme:
     switch_width : float
         Velocity scale :math:`\\delta` of a smooth switch (positive).
     bound : FaceBound
-        Limiter of the face values (every reconstruction but the centered one). See
+        Limiter of the face values (every reconstruction but the centered one) and of the product correction
+        of the velocity orders above 2. See
         :cpp:enum:`declib::FaceBound`.
     bound_kappa : float
         :math:`\\kappa \\ge 1` of a :class:`FaceBound`.
@@ -2303,14 +2304,20 @@ class ExtrusionScheme:
 
     @property
     def is_linear_in_form(self) -> bool:
-        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`; true for centered and upwind."""
-        return self.reconstruction in (Reconstruction.CENTERED, Reconstruction.UPWIND)
+        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`.
+
+        True for centered and upwind. Not for upwind with a face bound above velocity order 2, whose product correction
+        is clipped (a mixing ratio clips it too, which the scheme does not know).
+        """
+        if self.reconstruction == Reconstruction.UPWIND:
+            return self.velocity_order == 2 or self.bound == FaceBound.NONE
+        return self.reconstruction == Reconstruction.CENTERED
 
     @property
     def is_differentiable_in_form(self) -> bool:
         """Whether :math:`\\alpha \\mapsto i_X \\alpha` is differentiable with its derivative available.
 
-        True for centered and upwind, and without a face bound for the WENO family, TENO with
+        True for schemes linear in the form, and without a face bound for the WENO family, TENO with
         ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with the fixed epsilon (explicit
         or from :attr:`EpsilonScale.AUTO`) and
         without the MP clip or ``bvd``, on pencils and on the block stencils alike (the limited
@@ -2410,7 +2417,8 @@ class InteriorProduct(BilinearOperator):
     volume : bool
         The volume form as the carrier (:cpp:func:`declib::MixingRatio::volume`), instead of a
         ``carrier``: the ratio is the density of the form itself, which the scheme's
-        :class:`RatioBounds` then keep in the range of its neighbours. Not with a ``reference``.
+        :class:`RatioBounds` then keep in the range of its neighbours. With a ``reference`` (and no
+        ``reference_carrier``) the deviation from it is reconstructed and the whole density bounded.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
@@ -4071,7 +4079,7 @@ def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> Linear
 
     ``X`` is as for :class:`InteriorProduct`. The scheme must be linear in the
     form (centered or upwind, see :attr:`ExtrusionScheme.is_linear_in_form`);
-    use :class:`LieDerivative` for WENO. Mirror of :cpp:func:`declib::lie_derivative`.
+    use :class:`LieDerivative` for WENO and for limited schemes. Mirror of :cpp:func:`declib::lie_derivative`.
     """
     return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, *scheme._args()))
 
@@ -4161,15 +4169,21 @@ class LieDerivative(NonlinearOperator):
         One kernel pass for an offset reference on scalar :math:`n`-forms, as for :class:`InteriorProduct`.
     volume : bool
         The volume form as the carrier, as for :class:`InteriorProduct`: local bounds of the density
-        :math:`L_X` transports. Not with a ``carrier``, ``density`` or ``reference``.
+        :math:`L_X` transports. Not with a ``carrier`` or ``density``.
     flux_limiter : ~declib.limiters.LimitedFlux, optional
         Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
         step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds
         of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
         ``X`` a flux; not with a ``carrier`` or ``volume``. With a ``reference`` the bounds are those of the
         deviation from it.
+    rate_limiter : ~declib.limiters.LimitedRate, optional
+        For 0-forms, limit the whole of :math:`L_X f` at each point inside a time step
+        (:cpp:member:`declib::LieOptions::rate_limiter`): an Euler step of the size ``time_step``, and every SSP
+        Runge-Kutta method made of such steps, keeps the values in the range around each point, for any scheme and any
+        step. Values that enter through a wall count there. With a ``reference`` the local bounds are those of the
+        deviation from it.
     time_step : float or Form, optional
-        The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
+        The step for ``flux_limiter`` or ``rate_limiter``, a number or a form of its ``steps``, held by reference: the attribute
         ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.
     moving_volume : bool
         With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
@@ -4185,14 +4199,17 @@ class LieDerivative(NonlinearOperator):
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
                  reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
-                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2):
+                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2,
+                 rate_limiter=None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self.flux_limiter = flux_limiter
-        if flux_limiter is not None and time_step is not None and not isinstance(time_step, Form):
-            time_step = flux_limiter.steps.form([time_step])
+        self.rate_limiter = rate_limiter
+        limiter = flux_limiter if flux_limiter is not None else rate_limiter
+        if limiter is not None and time_step is not None and not isinstance(time_step, Form):
+            time_step = limiter.steps.form([time_step])
         self.time_step = time_step
         self._carrier = carrier
         self.volume = bool(volume)
@@ -4209,7 +4226,7 @@ class LieDerivative(NonlinearOperator):
                                          else None, reference_face_order, reference_single_pass, bool(volume),
                                          flux_limiter._impl if flux_limiter is not None else None,
                                          time_step._impl if time_step is not None else None, bool(moving_volume),
-                                         gradient_order)
+                                         gradient_order, rate_limiter._impl if rate_limiter is not None else None)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

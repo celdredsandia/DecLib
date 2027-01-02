@@ -15,6 +15,7 @@
 
 #include "common.hpp"
 #include "mapped_common.hpp"
+#include "operator_contract.hpp"
 
 using namespace declib;
 
@@ -237,7 +238,8 @@ Form euler(const Form& a, const Form& f, Real dt)
 // The largest violation of the neighbours' range over the forward Euler steps of `steps` SSPRK3 steps of
 // d_t alpha + d i_X alpha = 0, for the ratio of alpha to its carrier (the volume, or the density rho moved with
 // it), at Courant number `courant` (relative to the largest one, computed per step from the carrier's flux).
-// `reference`: a ratio reference (its ratio smooth), whose bounds are those of the full ratio.
+// `reference`: a ratio reference, or with the volume an offset one (its ratio smooth), whose bounds are those of the
+// full ratio.
 Real violation(const Grid& g, const std::shared_ptr<const ExtrusionScheme>& scheme, const Form& X, Form alpha,
                bool stored, bool limited, int steps, Real courant, Real inflow, bool reference = false,
                bool strict = false)
@@ -259,6 +261,8 @@ Real violation(const Grid& g, const std::shared_ptr<const ExtrusionScheme>& sche
     });
     if (has_walls(g)) ref.set_exterior_values(constant(1.5), FieldKind::Components);
     const auto ip = !limited    ? plain
+                    : reference && !stored
+                        ? InteriorProduct::create(g.XS, g.V, scheme, MixingRatio::volume(), ReferenceState{&ref})
                     : reference ? InteriorProduct::create(g.XS, g.V, scheme, MixingRatio{&cr, -1e300, 1e300},
                                                           ReferenceState{&ref, ReferenceFace::Centered, &unit})
                                 : InteriorProduct::create(g.XS, g.V, scheme,
@@ -367,22 +371,29 @@ TEST(VolumeCarrier, Refusals)
     const auto sc = ExtrusionScheme::weno(5);
     const auto vol = MixingRatio::volume();
     const Form rho = rough_density(g, 1, 2, 1);
-    // Twisted densities only, an upwind-biased scheme, one carrier, no reference state with the volume form.
+    // Twisted densities only, an upwind-biased scheme, one carrier, an offset reference with the volume form.
     EXPECT_THROW((void)InteriorProduct::create(g.XS, g.M->space(1, Orientation::Straight), sc, vol), TypeError);
     EXPECT_THROW((void)InteriorProduct::create(g.XS, g.M->space(2, Orientation::Straight), sc, vol), TypeError);
     EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, ExtrusionScheme::centered(), vol), TypeError);
     MixingRatio both = vol;
     both.carrier = &rho;
     EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, sc, both), TypeError);
-    EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, sc, vol, ReferenceState{&rho}), TypeError);
+    const ReferenceState offset{&rho}, ratio{&rho, ReferenceFace::Centered, &rho};
+    EXPECT_NO_THROW((void)InteriorProduct::create(g.XS, g.V, sc, vol, offset));
+    EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, sc, vol, ratio), TypeError);
+    EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, sc, both, offset), TypeError);
+    EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, ExtrusionScheme::centered(), vol, offset), TypeError);
+    EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume(2, 1), offset), std::exception);
     EXPECT_THROW((void)InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume(2, 1)), std::exception);
     LieOptions lo;
     lo.mixing_ratio = both;
     const Form X = test::random_form(g.XS);
     EXPECT_THROW((void)LieDerivative::create(X, g.V, sc, lo), TypeError);
     lo.mixing_ratio = vol;
-    lo.reference = ReferenceState{&rho};
+    lo.reference = ratio;
     EXPECT_THROW((void)LieDerivative::create(X, g.V, sc, lo), TypeError);
+    lo.reference = offset;
+    EXPECT_NO_THROW((void)LieDerivative::create(X, g.V, sc, lo));
     // No argument for a carrier that is not stored.
     const auto ip = InteriorProduct::create(g.XS, g.V, sc, vol);
     const Expr eX = Expr::argument(g.XS, "X"), ea = Expr::argument(g.V, "alpha"), er = Expr::argument(g.V, "rho");
@@ -417,7 +428,7 @@ TEST(VolumeCarrier, DensitiesStayInTheRangeOfTheirNeighbours)
                 if ((c.stencil == St::Directional || c.stencil == St::Sector) && n == 3) continue;
                 for (Near near : all_near)
                     for (int vo : {2, 4}) {
-                        // The upwind face values need no limiter, nor get one: velocity order 2 (no product terms).
+                        // (Upwind above order 2: TheUpwindProductCorrectionKeepsTheBounds.)
                         const bool upwind = c.r == Reconstruction::Upwind;
                         if (upwind ? vo != 2 : vo == 2 && n != 2) continue;
                         const auto sc = ExtrusionScheme::create(options(c.stencil, c.r, near, vo));
@@ -452,6 +463,44 @@ TEST(VolumeCarrier, StoredCarriersKeepTheBoundsOfEveryNeighbourhood)
                             << g.name << " " << sc->name() << ", ratio reference";
                 }
         }
+}
+
+TEST(VolumeCarrier, TheUpwindProductCorrectionKeepsTheBounds)
+{
+    // The upwind reconstruction above velocity order 2: its product correction alone leaves the range. With the
+    // volume and with a stored density as the carrier, with walls and on mapped grids.
+    for (St st : {St::Pencil, St::Block})
+        for (Near near : all_near)
+            for (int vo : {4, 6}) {
+                auto o = options(st, Reconstruction::Upwind, near, vo);
+                const auto sc = ExtrusionScheme::create(o);
+                o.bound = FaceBound::Positive;
+                const auto positive = ExtrusionScheme::create(o);
+                std::vector<Grid> grids;
+                for (bool periodic : {true, false}) grids.push_back(box(2, 16, periodic, 5));
+                if (st == St::Pencil && vo == 4) {
+                    grids.push_back(box(3, 8, true, 4));
+                    for (auto& g : mapped_grids(2, 16, 5)) grids.push_back(std::move(g));
+                }
+                for (const Grid& g : grids) {
+                    // Cells at 0.1 or 3, at random.
+                    const Form X = rough_flux(g);
+                    Form a = over(rough_density(g, -1, 1, 0), g.mu);
+                    PetscInt size;
+                    PetscScalar* v;
+                    VecGetLocalSize(a.global_vec(), &size);
+                    VecGetArray(a.global_vec(), &v);
+                    for (PetscInt i = 0; i < size; ++i) v[i] = PetscRealPart(v[i]) > 0 ? 3 : 0.1;
+                    VecRestoreArray(a.global_vec(), &v);
+                    VecPointwiseMult(a.global_vec(), a.global_vec(), g.mu.global_vec());
+                    if (has_walls(g)) a.set_exterior_values(constant(5), FieldKind::Components);
+                    const std::string what = g.name + " " + sc->name();
+                    EXPECT_LT(violation(g, sc, X, a.copy(), false, true, 2, 0.5, 5), 1e-13) << what;
+                    EXPECT_GT(violation(g, sc, X, a.copy(), false, false, 2, 0.5, 5), 1e-3) << what;
+                    if (g.name.find("terrain") != std::string::npos || g.name.find("perturbed") != std::string::npos) continue;
+                    EXPECT_LT(violation(g, positive, X, a.copy(), true, true, 2, 0.25, 5), 1e-12) << what << ", stored carrier";
+                }
+            }
 }
 
 TEST(VolumeCarrier, BackwardEulerStepsMakeNoNewExtrema)
@@ -764,4 +813,209 @@ TEST(VolumeCarrier, AStoredVolumeFormIsTheVolumeCarrier)
                         EXPECT_LT(test::diff_max(got, want), 1e-12 * want.norm_max()) << g.name << " " << sc->name();
                     }
         }
+}
+
+// ---- A reference state with the volume form as the carrier: the deviation is reconstructed, the whole density bounded.
+
+TEST(VolumeCarrier, TheWholeDensityKeepsItsBoundsWithAReference)
+{
+    // The runs of DensitiesStayInTheRangeOfTheirNeighbours and of MappedGridsKeepTheBounds with a reference that is as
+    // large as the density.
+    struct Case {
+        St stencil;
+        Reconstruction r;
+        int velocity_order;
+    };
+    const Case cases[] = {{St::Pencil, Reconstruction::WENO5, 4}, {St::Pencil, Reconstruction::WENO5, 2},
+                          {St::Pencil, Reconstruction::Upwind, 4}, {St::Block, Reconstruction::WENO5, 4},
+                          {St::Directional, Reconstruction::WENO3, 4}};
+    std::vector<Grid> grids;
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) grids.push_back(box(n, n == 1 ? 40 : n == 2 ? 16 : 10, periodic, n == 3 ? 4 : 5));
+    for (auto& g : mapped_grids(2, 12, 5)) grids.push_back(std::move(g));
+    for (const auto& g : grids) {
+        const int n = g.M->dimension();
+        const Form X = rough_flux(g), a = rough_density(g, 0.1, 3, 5);
+        for (const auto& c : cases) {
+            if (c.stencil != St::Pencil && (n == 1 || (n == 3 && c.stencil == St::Directional))) continue;
+            for (Near near : all_near) {
+                if (n == 3 && near == Near::Axis) continue;
+                const auto sc = ExtrusionScheme::create(options(c.stencil, c.r, near, c.velocity_order));
+                const std::string what = g.name + " " + sc->name();
+                EXPECT_LT(violation(g, sc, X, a.copy(), false, true, 2, 0.5, 5, true), 1e-12) << what;
+            }
+        }
+    }
+}
+
+namespace {
+
+// A depth over the bottom -ref: `ref` plus a level, and a smooth wave of height `wave`.
+Form over_bottom(const Grid& g, const Form& ref, Real level, Real wave)
+{
+    Form a = g.V->from_function([&](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = level + wave * std::sin(2 * test::pi * x[0]) * (x.size() > 1 ? std::cos(2 * test::pi * x[1]) : 1);
+    }, FieldKind::Components);
+    a.axpy(1, ref);
+    return a;
+}
+
+} // namespace
+
+TEST(VolumeCarrier, UnclippedDeviationsAreReconstructedByTheScheme)
+{
+    // Where no bound acts the product is that of the reference state without bounds, for every face of the reference.
+    std::vector<Grid> grids;
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) grids.push_back(box(n, n == 1 ? 24 : 10, periodic, n == 3 ? 4 : 5));
+    for (auto& g : mapped_grids(2, 12, 5)) grids.push_back(std::move(g));
+    for (const auto& g : grids) {
+        const int n = g.M->dimension();
+        const Form X = rough_flux(g), ref = rough_density(g, 0.5, 1, 0.7);
+        Form a = over_bottom(g, ref, 0.3, 0.1);
+        if (has_walls(g)) a.set_exterior_values(constant(1.1), FieldKind::Components);
+        const Form faces = [&] {
+            Form f = test::random_form(g.XS);
+            VecShift(f.global_vec(), 3);
+            return f;
+        }();
+        for (St st : {St::Pencil, St::Block, St::Directional})
+            for (int vo : {2, 4})
+                for (int kind = 0; kind < 3; ++kind) { // centered faces of order 2 and 4, supplied faces
+                    if (st != St::Pencil && (n == 1 || kind == 1)) continue;
+                    if (n == 3 && (st == St::Directional || kind == 1)) continue;
+                    ExtrusionOptions o = options(st, st == St::Directional ? Reconstruction::WENO3 : Reconstruction::WENO5,
+                                                 Near::Star, vo, RatioBounds::Global);
+                    o.geometric_carrier = true;
+                    const auto sc = ExtrusionScheme::create(o);
+                    ReferenceState r{&ref};
+                    if (kind == 1) r.face_order = 4;
+                    if (kind == 2) {
+                        r.face = ReferenceFace::Supplied;
+                        r.face_values = &faces;
+                    }
+                    const auto free = InteriorProduct::create(g.XS, g.V, sc, r);
+                    const auto volume = InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume(-100, 100), r);
+                    const Form want = (*free)(X, a), got = (*volume)(X, a);
+                    // (Supplied faces without bounds scale the transport of the unit density, product correction included:
+                    // at velocity order 4 that is another correction.)
+                    if (kind == 2 && vo == 4 && n > 1) continue;
+                    EXPECT_LT(test::diff_max(got, want), 1e-12 * want.norm_max()) << g.name << " " << volume->name();
+                }
+    }
+}
+
+TEST(VolumeCarrier, LakesAtRestKeepTheirFaceValues)
+{
+    // A depth with a flat surface has the face values of its bottom plus the level, from both sides, whatever the limits:
+    // the strict local bounds keep them where the bottom is monotone, those of SmoothExtrema at its extrema too. A wave
+    // of 1e-9 on it changes what the bounds do by no more than a twentieth of itself.
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false}) {
+            const auto g = box(n, 32, periodic, 5);
+            const auto bottom = [&](bool hill) {
+                return [hill](std::span<const Real> x, std::span<Scalar> v) {
+                    v[0] = hill ? 0.3 * std::cos(2 * test::pi * x[0]) : 0.8 * x[0];
+                };
+            };
+            for (bool hill : {true, false}) {
+                if (periodic && !hill) continue;
+                Form ref = g.V->from_function(bottom(hill), FieldKind::Components);
+                Form a = over_bottom(g, ref, 1, 0), wave = over_bottom(g, ref, 1, 1e-9);
+                if (!periodic) {
+                    const FormFunction b = bottom(hill);
+                    ref.set_exterior_values(b, FieldKind::Components);
+                    for (Form* f : {&a, &wave})
+                        f->set_exterior_values([b](std::span<const Real> x, std::span<Scalar> v) {
+                            b(x, v);
+                            v[0] += 1;
+                        }, FieldKind::Components);
+                }
+                // (The product correction is relative to the velocity of the face: where that is small beside its
+                // differences the correction is clipped, also on a lake. A uniform flow has none.)
+                const Form rough = rough_flux(g);
+                Form uniform = g.XS->zeros();
+                uniform.fill(0.3);
+                for (RatioBounds rb : {RatioBounds::Local, RatioBounds::SmoothExtrema, RatioBounds::Global})
+                    for (int vo : {2, 4}) {
+                        const Form& X = n > 1 && vo == 4 ? uniform : rough;
+                        ExtrusionOptions o = options(St::Pencil, Reconstruction::WENO5, Near::Star, vo, rb);
+                        o.ratio_relaxation = 1; // (half the curvature is just short of what the centered faces need)
+                        const auto sc = ExtrusionScheme::create(o);
+                        const auto free = InteriorProduct::create(g.XS, g.V, sc, ReferenceState{&ref});
+                        const auto lake = InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume(0), ReferenceState{&ref});
+                        const auto plain = InteriorProduct::create(g.XS, g.V, sc, MixingRatio::volume(0));
+                        const Form want = (*free)(X, a), got = (*lake)(X, a);
+                        const std::string what = g.name + (hill ? " hill " : " slope ") + lake->name();
+                        const Real off = test::diff_max(got, want) / want.norm_max();
+                        if (hill && rb == RatioBounds::Local) {
+                            EXPECT_GT(off, 1e-6) << what << ": an extremum that the strict bounds clip";
+                            continue;
+                        }
+                        EXPECT_LT(off, 1e-13) << what;
+                        // Without the reference the face values of the two sides differ (not on a straight slope).
+                        if (hill) EXPECT_GT(test::diff_max((*plain)(X, a), want), 1e-7 * want.norm_max()) << what;
+                        EXPECT_LT(test::diff_max((*lake)(X, wave), (*free)(X, wave)), 5e-2 * 1e-9 * X.norm_max()) << what;
+                    }
+            }
+        }
+}
+
+namespace {
+
+// The operator contract of the Lie derivative of a whole density with bounds, and its derivatives in the form and in the
+// vector field against central differences.
+void check_derivatives(const Grid& g, St st, Reconstruction rec, RatioBounds rb, int vo)
+{
+    const Form X = rough_flux(g), ref = rough_density(g, 0.5, 1.5, 1);
+    const Form a = rough_density(g, 0.1, 3, 5);
+    const auto sc = ExtrusionScheme::create(options(st, rec, Near::Star, vo, rb));
+    LieOptions lo;
+    lo.mixing_ratio = MixingRatio::volume(0);
+    lo.reference = ReferenceState{&ref};
+    const auto L = LieDerivative::create(X, g.V, sc, lo);
+    const std::string what = g.name + " " + L->name();
+    EXPECT_TRUE(L->has_piecewise_jacobian()) << what;
+    test::check_nonlinear_contract(*L, a, what);
+    const auto ik = InteriorProduct::create(g.XS, g.V, sc, lo.mixing_ratio, lo.reference);
+    const auto free = InteriorProduct::create(g.XS, g.V, sc, lo.reference);
+    EXPECT_GT(test::diff_max((*ik)(X, a), (*free)(X, a)), 1e-3 * (*free)(X, a).norm_max()) << what << ": nothing clipped";
+    const Form dX = test::random_form(g.XS);
+    Form da = test::random_form(g.V);
+    VecPointwiseMult(da.global_vec(), da.global_vec(), g.mu.global_vec());
+    for (int s : {0, 1}) {
+        const Real h = 1e-7;
+        Form Xp = X.copy(), Xm = X.copy(), ap = a.copy(), am = a.copy();
+        if (s == 0) {
+            Xp.axpy(h, dX);
+            Xm.axpy(-h, dX);
+        } else {
+            ap.axpy(h, da);
+            am.axpy(-h, da);
+        }
+        Form d = (*ik)(Xp, ap);
+        d.axpy(-1, (*ik)(Xm, am));
+        d.scale(1 / (2 * h));
+        const Form D = s == 0 ? (*ik->piecewise_jacobian_left(X, a))(dX) : (*ik->piecewise_jacobian_right(X, a))(da);
+        EXPECT_LT(test::diff_max(d, D), 2e-6 * D.norm_max()) << what << " in argument " << s;
+    }
+}
+
+} // namespace
+
+TEST(VolumeCarrier, DerivativesOfBoundedDensitiesWithAReference)
+{
+    check_derivatives(box(1, 24, true, 5), St::Pencil, Reconstruction::WENO5, RatioBounds::SmoothExtrema, 2);
+    check_derivatives(box(1, 24, false, 5), St::Pencil, Reconstruction::WENO5, RatioBounds::Local, 2);
+    for (bool periodic : {true, false}) {
+        const auto g = box(2, 10, periodic, 5);
+        check_derivatives(g, St::Pencil, Reconstruction::WENO3, RatioBounds::Local, 4);
+        check_derivatives(g, St::Pencil, Reconstruction::Upwind, RatioBounds::Local, 4);
+    }
+    check_derivatives(mapped_grids(2, 10, 5).back(), St::Pencil, Reconstruction::WENO3, RatioBounds::Local, 4);
+}
+
+TEST(VolumeCarrier, DerivativesOfBoundedDensitiesWithAReferenceOnBlocks)
+{
+    check_derivatives(box(2, 10, true, 5), St::Block, Reconstruction::WENO3, RatioBounds::Local, 4);
 }

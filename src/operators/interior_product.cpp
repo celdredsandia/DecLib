@@ -743,7 +743,7 @@ private:
     {
         const MixingRatio& r = ip_->mixing_ratio();
         return ip_->statements() && o.velocity_order > 2 &&
-               (o.bound != FaceBound::None || r.carrier || (r.volume_form && !ip_->scheme().is_linear_in_form()));
+               (o.bound != FaceBound::None || r.carrier || (r.volume_form && !ip_->linear_in_form()));
     }
 
     std::shared_ptr<const InteriorProduct> ip_;
@@ -1166,7 +1166,10 @@ bool ExtrusionScheme::is_bilinear() const noexcept { return options_.reconstruct
 
 bool ExtrusionScheme::is_linear_in_form() const noexcept
 {
-    return options_.reconstruction == Reconstruction::Centered || options_.reconstruction == Reconstruction::Upwind;
+    // The limits of the product correction (velocity orders above 2) read the form.
+    const auto& o = options_;
+    return o.reconstruction == Reconstruction::Centered ||
+           (o.reconstruction == Reconstruction::Upwind && (o.velocity_order == 2 || o.bound == FaceBound::None));
 }
 
 bool ExtrusionScheme::is_differentiable_in_form() const noexcept
@@ -1297,10 +1300,11 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         lim.unit = mixing_ratio_.volume_form;
         lim.c = o.ratio_band;
         lim.relax = o.ratio_relaxation;
-        // Limiters with a reference read it in the kernel: FaceBound with an offset reference, finite bounds of
-        // a ratio reference. Otherwise a ratio reference reads the carrier itself (two passes of the plain
+        // Limiters with a reference read it in the kernel: FaceBound with an offset reference, the bounds of the
+        // density itself (the volume form as the carrier), finite bounds of a ratio reference. Otherwise a ratio reference reads the carrier itself (two passes of the plain
         // scheme), not through the limiter.
-        limited_reference_ = reference_.form && (reference_.carrier ? bounded(mixing_ratio_) : o.bound != FaceBound::None);
+        limited_reference_ = reference_.form && (reference_.carrier ? bounded(mixing_ratio_)
+                                                                    : o.bound != FaceBound::None || mixing_ratio_.volume_form);
         lim.carrier = reference_.carrier && !limited_reference_ ? nullptr : mixing_ratio_.carrier;
         kernel->set_limiter(lim);
     }
@@ -1402,7 +1406,7 @@ Expr InteriorProduct::limited_flux(const Expr& X, const Expr& alpha, const Expr&
 {
     const auto walls = detail::wall_fluxes(form_space_, *scheme_);
     const bool picard = !scheme_->is_linear_in_form();
-    if (detail::positive_with_reference(*scheme_, reference_))
+    if (!mixing_ratio_.active() && detail::positive_with_reference(*scheme_, reference_))
         return detail::positive_fluxes(X, alpha, scheme_, walls, picard, reference_).flux;
     return detail::ratio_limited_fluxes(X, alpha, carrier, mixing_ratio_, scheme_, walls, picard, reference_).flux;
 }
@@ -1453,9 +1457,10 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::build(SpacePtr vector_sp
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
     if (!reference.form)
         return create(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio);
-    if (mixing_ratio.volume_form)
-        throw TypeError("InteriorProduct: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) with "
-                        "a reference state is not implemented yet");
+    if (mixing_ratio.volume_form && (mixing_ratio.carrier || reference.carrier))
+        throw TypeError("InteriorProduct: the volume form as the carrier of a mixing ratio (MixingRatio::volume()) "
+                        "bounds the density itself: it takes an offset reference (no ReferenceState::carrier) and no "
+                        "MixingRatio::carrier");
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
     if (!e) throw TypeError("InteriorProduct: a reference state needs an ExtrusionScheme, not " + scheme->name());
     const auto in_space = [&](const Form& f) {
@@ -1476,7 +1481,14 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::build(SpacePtr vector_sp
             if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
     }
     const bool cut = form_space->cells().complex != Complex::Primal && open;
-    if (reference.carrier) {
+    if (mixing_ratio.volume_form) {
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
+        if (e->options().reconstruction == Reconstruction::Centered)
+            throw TypeError("InteriorProduct: a mixing ratio needs an upwind-biased ExtrusionScheme (any but the centered one)");
+        if (!(mixing_ratio.lower <= mixing_ratio.upper))
+            throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
+    } else if (reference.carrier) {
         if (!mixing_ratio.carrier)
             throw TypeError("InteriorProduct: a ratio reference (ReferenceState::carrier) needs a MixingRatio");
         if (!in_space(*reference.carrier))
@@ -1510,7 +1522,9 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::build(SpacePtr vector_sp
                         "non-periodic axis takes centered reference faces of order 2 on forms below degree n, not " +
                         std::to_string(reference.face_order));
     }
-    if (!reference.carrier && e->options().bound != FaceBound::None && t.degree == n && !e->options().geometric_carrier &&
+    // The volume form as the carrier takes the path of the geometric carrier.
+    const bool geometric = e->options().geometric_carrier || mixing_ratio.volume_form;
+    if (!reference.carrier && e->options().bound != FaceBound::None && t.degree == n && !geometric &&
         stag::reference_geometry(form_space->manifold().geometry()))
         throw TypeError("InteriorProduct: a FaceBound with an offset reference on a mapped geometry bounds physical "
                         "densities; it needs ExtrusionOptions::geometric_carrier");
@@ -1518,7 +1532,8 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::build(SpacePtr vector_sp
     // the walls are bounded too. Other forms have no such fluxes; the kernel bounds their face values.
     const bool density = t.degree == n && t.orientation == Orientation::Twisted && t.bundle.kind() == BundleKind::Scalar;
     const bool limited_in_cut_cells =
-        limit_walls && cut && density && (reference.carrier ? bounded(mixing_ratio) : e->options().bound == FaceBound::Positive);
+        limit_walls && cut && density &&
+        (reference.carrier ? bounded(mixing_ratio) : mixing_ratio.volume_form || e->options().bound == FaceBound::Positive);
     if (limited_in_cut_cells) {
         const FormType& x = vector_space->type();
         if (x.degree != n - 1 || x.orientation != Orientation::Twisted || x.bundle.kind() != BundleKind::Scalar)
@@ -1537,8 +1552,7 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::build(SpacePtr vector_sp
             &reference.face_values->space().manifold() != &form_space->manifold())
             throw TypeError("InteriorProduct: the supplied face values must be in the range space, " +
                             to_string(range->type()));
-        if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()) &&
-            !e->options().geometric_carrier)
+        if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()) && !geometric)
             throw TypeError("InteriorProduct: supplied face values of an offset reference on a mapped geometry are "
                             "physical face densities; they need ExtrusionOptions::geometric_carrier");
     } else if (reference.face_values) {
@@ -1571,11 +1585,19 @@ const ReferenceState& InteriorProduct::reference() const noexcept { return refer
 
 VectorRepresentation InteriorProduct::representation() const noexcept { return representation_; }
 
+// The upwind face values are linear in the form, but for the limits of their product correction and with a reference.
+bool InteriorProduct::linear_in_form() const noexcept
+{
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (kernel_ && e && e->options().reconstruction == Reconstruction::Upwind) return !kernel_->limits_faces();
+    return scheme_->is_linear_in_form();
+}
+
 bool InteriorProduct::is_linear_in_left() const noexcept { return scheme_->is_bilinear(); }
 
 bool InteriorProduct::is_linear_in_right() const noexcept
 {
-    return scheme_->is_linear_in_form() && !reference_.form && !limited_;
+    return linear_in_form() && !reference_.form && !limited_;
 }
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
@@ -1586,7 +1608,7 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
     if (limited_reference_ || limited_) return false;
     // A mixing ratio limits the face ratio; with an unbounded ratio reference the deviation is reconstructed
     // on its own (the carrier's part does not depend on the form).
-    return scheme_->is_linear_in_form() ||
+    return linear_in_form() ||
            (scheme_->is_differentiable_in_form() && (!limits_ratio() || reference_.carrier)) ||
            epsilon_chain();
 }
@@ -1626,7 +1648,7 @@ bool InteriorProduct::epsilon_chain() const noexcept
 bool InteriorProduct::reads_domain_mean() const noexcept
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (!e || scheme_->is_linear_in_form()) return false;
+    if (!e || linear_in_form()) return false;
     const auto& o = e->options();
     return (kernel_ ? kernel_->reads_epsilon() : o.reconstruction != Reconstruction::Limited) &&
            resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean;
@@ -1648,15 +1670,16 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     require(alpha, form_space_, name(), "form");
     if (limited_) return limited_jacobian(1, X, alpha, Linearization::Piecewise);
     // (A limiter that reads the reference limits the upwind reconstruction too.)
-    if (scheme_->is_linear_in_form() && !limited_reference_) return linearization(X, alpha);
+    if (linear_in_form() && !limited_reference_) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if (statements()) return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
     if (block_bound() && reference_.form)
         throw TypeError(name() + "::derivative_in_form: face bounds on block stencils need no reference state");
-    if (limited_reference_ && reference_.carrier)
-        throw TypeError(name() + "::derivative_in_form: limited ratio references are not supported");
+    if (limited_reference_ && mixing_ratio_.active())
+        throw TypeError(name() + "::derivative_in_form: limited ratios with a reference state are not supported on block "
+                                 "stencils next to walls");
     if ((limits_ratio() && !reference_.carrier) || block_bound()) {
         // The frozen extrusion node of the limiter (with the carrier of a mixing ratio): the derivatives in the
         // weights and in the form.
@@ -1690,7 +1713,7 @@ NaryPtr InteriorProduct::extrusion_node(FrozenExtrusionPart part) const
     const ExtrusionOptions& o = dynamic_cast<const ExtrusionScheme&>(*scheme_).options();
     // The statements carry the chain rule through an epsilon scaled by the domain mean of the data; the block
     // kernel at walls holds it fixed, which is not the derivative of any branch.
-    const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
+    const bool reads_epsilon = o.reconstruction != Reconstruction::Limited && o.reconstruction != Reconstruction::Upwind;
     const bool domain_mean =
         reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean;
     const bool bound = o.bound != FaceBound::None && !scheme_->is_bilinear();
@@ -1708,7 +1731,7 @@ NaryPtr InteriorProduct::extrusion_node(FrozenExtrusionPart part) const
     detail::FrozenExtrusionTraits t;
     t.reads_side = !scheme_->is_bilinear();
     // (A limiter that reads the reference limits the upwind reconstruction too.)
-    t.reads_weights = !scheme_->is_linear_in_form() || limited_reference_;
+    t.reads_weights = !linear_in_form() || limited_reference_;
     // The sign switch picks a side (zero is the active-branch derivative), except where a face bound's clip of the
     // product correction reads the side velocities; the block kernel at walls has no derivative of a smooth
     // switch.
@@ -1886,10 +1909,10 @@ void InteriorProduct::apply_second_derivative_transpose(int s, int t, const Form
 }
 
 // True if a mixing ratio limits the face values. With the volume form as the carrier the upwind reconstruction is
-// the plain one (its face ratios need no limiter).
+// the plain one (its face ratios need no limiter), but for a product correction.
 bool InteriorProduct::limits_ratio() const noexcept
 {
-    return mixing_ratio_.carrier || (mixing_ratio_.volume_form && !scheme_->is_linear_in_form());
+    return mixing_ratio_.carrier || (mixing_ratio_.volume_form && !linear_in_form());
 }
 
 bool InteriorProduct::block_bound() const noexcept
@@ -1916,7 +1939,7 @@ bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
     if (limited_) return true;
     if (has_exact_jacobian_right() || statements()) return true;
     if ((limits_ratio() && !reference_.carrier) || block_bound()) return limited_derivative(1);
-    if (limited_reference_ && reference_.carrier) return false;
+    if (limited_reference_ && mixing_ratio_.active()) return false;
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     // The block kernel at walls holds an epsilon scaled by the domain mean of the data fixed: not the derivative
     // of any branch.
@@ -2189,7 +2212,7 @@ std::string InteriorProduct::name() const
 
 OpPtr InteriorProduct::fix_left(const Form& X) const
 {
-    if (!scheme_->is_linear_in_form() || limited_)
+    if (!linear_in_form() || limited_)
         throw TypeError(name() + ": the scheme is not linear in the form; use linearization(X, alpha)");
     if (reference_.form)
         throw TypeError(name() + ": with a reference state the map is affine in the form; use linearization(X, alpha)");
@@ -2251,10 +2274,10 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
         const Form* w = &dev->form();
         // A limiter that reads the reference makes even the upwind reconstruction nonlinear. A kernel that reads
         // it adds its face values in a plain apply, so the linear part is the frozen one there too.
-        const bool linear = scheme_->is_linear_in_form() && !kernel_reference_;
+        const bool linear = linear_in_form() && !kernel_reference_;
         return std::make_shared<const InFormOp>(self, kernel_, X, linear ? nullptr : w, w, dev);
     }
-    if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);
+    if (linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha);
 }
 
