@@ -82,6 +82,8 @@ __all__ = [
     "max_of",
     "min_of",
     "pair",
+    "quadratic",
+    "self_adjoint_defect",
     "sum_of",
     "component",
     "tangent",
@@ -938,6 +940,16 @@ def pair(a: Expr, b: Expr) -> ScalarExpr:
     return ScalarExpr._make(_core.ScalarExpr.pair(a._impl, b._impl), a._refs + b._refs)
 
 
+def quadratic(a: Expr, Aa: Expr) -> ScalarExpr:
+    """:math:`\\langle a, A a \\rangle` for a linear, self-adjoint ``A``, given ``Aa``, its expression on ``a``.
+
+    The value of ``pair(a, Aa)``, with the gradient :math:`2 A a`, for which ``A`` is applied once and not twice.
+    That ``A`` is self-adjoint is the caller's promise (:func:`self_adjoint_defect` tests an operator). Mirror of
+    :cpp:func:`declib::quadratic`.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.quadratic(a._impl, Aa._impl), a._refs + Aa._refs)
+
+
 def inner(a: Expr, b: Expr, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL) -> ScalarExpr:
     """:math:`(a, b) = \\langle a, M b \\rangle`, the inner product with the mass matrix of the Hodge star ``scheme``.
 
@@ -1383,6 +1395,15 @@ def check_adjoint(A, *args, kind: Linearization = Linearization.EXACT) -> float:
     if isinstance(A, MultiOperator):
         return _core.check_adjoint_multi(A._impl, v._impl, w._impl)
     return _core.check_adjoint_linear(A._impl, v._impl, w._impl)
+
+
+def self_adjoint_defect(A, v: Form, w: Form) -> float:
+    """How far the :class:`~declib.operators.LinearOperator` ``A`` from a space to its dual is from self-adjoint.
+
+    :math:`|\\langle v, A w\\rangle - \\langle w, A v\\rangle| / (\\|v\\|\\,\\|A w\\| + \\|w\\|\\,\\|A v\\|)`: round-off for
+    the mass matrix of a Hodge star. Mirror of :cpp:func:`declib::self_adjoint_defect`.
+    """
+    return _core.self_adjoint_defect(A._impl, v._impl, w._impl)
 
 
 def check_second_derivative(G: ComposedOperator, x, v, u, w, h0: float = 1e-2, n: int = 6,

@@ -997,7 +997,8 @@ cores, so entries running side by side would share them.
    the integral of the de Rham map of 1 against the volume; Taylor tests of gradients
    through exterior derivatives, pointwise chains and scalar functions; the
    gradient of :math:`\tfrac12 (u, u)` against :math:`M u` and against the
-   coefficient covector; several arguments with shared leaves, null gradient
+   coefficient covector; ``quadratic`` against ``pair`` (value, gradient, gradient
+   graph and its derivative); several arguments with shared leaves, null gradient
    entries and unread arguments; unit subgradients of extrema; frozen nodes
    with ``Linearization::Approximate``; constant functionals and type errors;
    and the pointer interfaces of composed operators with several outputs

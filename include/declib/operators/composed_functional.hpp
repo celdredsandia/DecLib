@@ -32,6 +32,7 @@ struct ScalarNode;
  * | Expression | Value |
  * |---|---|
  * | `pair(a, b)` | \f$\langle a, b \rangle\f$, the TopologicalPairing (\f$b\f$ in the dual space of \f$a\f$) |
+ * | `quadratic(a, Aa)` | \f$\langle a, A a \rangle\f$ for a self-adjoint \f$A\f$: a pair() whose gradient applies \f$A\f$ once |
  * | `inner(a, b, scheme)` | \f$(a, b) = \langle a, \star b \rangle\f$, the InnerProduct of the Hodge star @p scheme |
  * | `integral(a)` | \f$\int_M a\f$ for an \f$n\f$-form, \f$\int_M a \star 1\f$ for a 0-form |
  * | `sum_of(a)`, `max_of(a)`, `min_of(a)` | sum, maximum, minimum of the coefficients of \f$a\f$ |
@@ -82,6 +83,26 @@ private:
  * @throws TypeError unless @p b is in `a.space()->dual_space()`.
  */
 [[nodiscard]] ScalarExpr pair(const Expr& a, const Expr& b);
+
+/**
+ * @brief \f$\langle a, A a \rangle\f$ for a linear, self-adjoint \f$A\f$:
+ *        \f$\langle a, A b \rangle = \langle b, A a \rangle\f$, as for the
+ *        mass matrix of a Hodge star.
+ *
+ * The value is that of `pair(a, Aa)`. The gradient in \f$a\f$ is
+ * \f$2 A a\f$, which the value has computed already, where the sweep of
+ * pair() forms \f$A a + A^\dagger a\f$ and so applies \f$A\f$ twice.
+ *
+ * @p Aa is an expression of @p a, linear in it. That it is linear and
+ * self-adjoint is the caller's promise, which nothing here checks: without
+ * it the gradient is wrong, by \f$A^\dagger a - A a\f$. self_adjoint_defect()
+ * tests an operator, a Taylor test the functional. Derivatives through
+ * @p Aa with respect to anything but @p a (a coefficient of \f$A\f$, say)
+ * are not part of the gradient; take pair() when \f$A\f$ depends on an
+ * argument.
+ * @throws TypeError as pair().
+ */
+[[nodiscard]] ScalarExpr quadratic(const Expr& a, const Expr& Aa);
 
 /**
  * @brief \f$(a, b) = \langle a, M b \rangle\f$, the InnerProduct with the

@@ -6,6 +6,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/operators/multi_operator.hpp"
+#include "declib/operators/pairing.hpp"
 #include "detail/petsc.hpp"
 
 namespace declib {
@@ -53,6 +54,19 @@ Real check_adjoint(const LinearOperator& A, const MultiForm& v, const MultiForm&
 Real check_adjoint(const LinearOperator& A, const Form& v, const Form& w)
 {
     return check_adjoint(A, as_multi(v), as_multi(w));
+}
+
+Real self_adjoint_defect(const LinearOperator& A, const Form& v, const Form& w)
+{
+    const std::string who = "self_adjoint_defect(" + A.name() + ")";
+    if (A.rows() != 1 || A.cols() != 1) throw TypeError(who + ": an operator on several forms");
+    const SpacePtr& V = A.domain();
+    if (!A.range()->same_type_as(*V->dual_space())) throw TypeError(who + ": the range is not the dual space of the domain");
+    if (!v.space().same_type_as(*V) || !w.space().same_type_as(*V))
+        throw TypeError(who + ": v or w is not in the domain of the operator");
+    const Form Av = A(v), Aw = A(w);
+    const auto P = TopologicalPairing::create(V);
+    return relative((*P)(v, Aw), (*P)(w, Av), v.norm2() * Aw.norm2() + w.norm2() * Av.norm2());
 }
 
 Real check_adjoint(const NonlinearOperator& F, const MultiForm& x, const MultiForm& v, const MultiForm& w,

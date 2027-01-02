@@ -1261,14 +1261,17 @@ functional keeps its Hessian operators per kind.
 Checks
 ------
 
-Two checks verify derivatives numerically; the contract tests run them for
-every operator.
+Two checks verify derivatives numerically, and the contract tests run them for
+every operator; a third tests what ``quadratic(a, A(a))`` takes for granted.
 
 - :cpp:func:`declib::check_adjoint`: the dot-product test
   :math:`|\langle A v, w \rangle - \langle v, A^T w \rangle| / (\|A v\|\, \|w\| + \|v\|\, \|A^T w\|)`
   of a linear operator, of the Jacobian of a nonlinear operator (with the
   Jacobian-vector products too), or of the tangent and adjoint operators of a
   composed operator. Round-off for a correct adjoint.
+- :cpp:func:`declib::self_adjoint_defect`: the relative difference of
+  :math:`\langle v, A w \rangle` and :math:`\langle w, A v \rangle` for an
+  operator from a space to its dual, such as a Hodge star.
 - :cpp:func:`declib::check_second_derivative`: the Taylor remainders
   :math:`|A(x + h v) - A(x) - h\, S(x; v)|_\infty` of the adjoint product
   :math:`A(x) = DG(x)^T w` with :math:`S(x; v) = (D^2 G(x)[v])^T w`, which

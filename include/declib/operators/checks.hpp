@@ -37,6 +37,19 @@ namespace declib {
 [[nodiscard]] Real check_adjoint(const LinearOperator& A, const Form& v, const Form& w);
 
 /**
+ * @brief How far @p A : \f$V \to V^*\f$ is from self-adjoint in the duality
+ *        pairing: \f$|\langle v, A w \rangle - \langle w, A v \rangle| /
+ *        (\|v\|\, \|A w\| + \|w\|\, \|A v\|)\f$.
+ *
+ * Round-off (about \f$10^{-15}\f$) for the mass matrix of a Hodge star, and
+ * up to the tolerance of its solve for a star that solves. Norms as in
+ * check_adjoint(); collective. quadratic() needs such an operator.
+ * @throws TypeError unless @p v and @p w are in the domain of @p A and its
+ *         range is the dual space.
+ */
+[[nodiscard]] Real self_adjoint_defect(const LinearOperator& A, const Form& v, const Form& w);
+
+/**
  * @brief The dot-product test of the Jacobian of @p F at @p x: its
  *        jacobian() (Linearization::Exact), piecewise_jacobian()
  *        (Linearization::Piecewise) or approximate_jacobian() against its

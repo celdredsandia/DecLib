@@ -61,6 +61,21 @@ def test_gradient_passes_the_taylor_test_and_matches_the_mass_matrix():
     assert c.vec.dot(v.vec) == pytest.approx(dl.TopologicalPairing(V1)(v, g), rel=1e-13)
 
 
+def test_quadratic_forms():
+    M = manifold(2, 8, dl.Boundary.NONE)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    star = dl.HodgeStar(V1, dl.HodgeScheme.GALERKIN)
+    assert dl.self_adjoint_defect(star, random_form(V1, 1), random_form(V1, 2)) < 1e-14
+    u = dl.Expr.argument(V1, "u")
+    x = random_form(V1, 3)
+    Q = dl.ComposedFunctional(0.5 * dl.quadratic(u, star(u)), [u])
+    P = dl.ComposedFunctional(0.5 * dl.pair(u, star(u)), [u])
+    assert Q(x) == pytest.approx(P(x), rel=1e-13)
+    assert max_diff(Q.gradient(x), star(x)) < 1e-13
+    with pytest.raises(TypeError):
+        dl.quadratic(u, u)
+
+
 def test_several_arguments_and_multi_forms():
     M = manifold(2, 8, dl.Boundary.NONE)
     V0 = M.space(0, dl.Orientation.STRAIGHT)
