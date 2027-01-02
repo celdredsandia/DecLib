@@ -40,6 +40,7 @@
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/point_function.hpp"
 #include "declib/operators/pointwise.hpp"
+#include "declib/operators/closed_walls.hpp"
 #include "declib/operators/composed.hpp"
 #include "declib/operators/stencil.hpp"
 #include "declib/operators/composed_functional.hpp"

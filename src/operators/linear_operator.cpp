@@ -245,7 +245,8 @@ public:
     }
     bool injects_data() const override
     {
-        return detail::injects_data(*A_) || (through_data() && A_->writes_boundary_data());
+        return detail::injects_data(*A_) ||
+               (through_data() && (A_->writes_boundary_data() || A_->writes_exterior_values()));
     }
     Mat assemble(MatType type) const override
     {
@@ -376,8 +377,12 @@ public:
     }
 
 private:
-    // Whether A reads boundary data that B derives from the values of its input.
-    bool through_data() const { return A_->reads_boundary_data() && detail::injects_data(*B_); }
+    // Whether A reads boundary data or exterior values that B derives from the values of its input.
+    bool through_data() const
+    {
+        return (A_->reads_boundary_data() || (A_->reads_exterior_values() && B_->writes_exterior_values())) &&
+               detail::injects_data(*B_);
+    }
 
     OpPtr A_, B_;
     mutable std::unique_ptr<ProductCache> cache_;

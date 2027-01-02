@@ -1535,10 +1535,12 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     const Form& U = velocity();
     // L_X alpha = d i_X alpha + i_X d alpha (+ fiber term), as a composed
     // operator in alpha with X as a parameter.
-    const Expr alpha = Expr::argument(space_, "alpha");
+    const Expr argument = Expr::argument(space_, "alpha"), &alpha = argument;
     const Expr x = options_.advected_density
                        ? (*std::make_shared<const AdvectedVelocity>(weight_, X, velocity_))(alpha)
                        : Expr::parameter(U, "X");
+    // What the terms read: alpha, continued beyond closed walls.
+    const Expr beyond = continued(alpha);
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
     // cells (cut_cell_closure.hpp), and primal-hosted ones read their cells in
     // the boundary (WallDerivative).
@@ -1576,6 +1578,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                                                 e->options().bound == FaceBound::SmoothExtrema);
     // The graph, with the terms that close the cut cells of forms with exterior values.
     const auto graph = [&](bool closed_cells) {
+        const Expr& alpha = beyond;
         Expr L;
         Expr adjoint;
         if (k >= 1) {
@@ -1588,7 +1591,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
             else if (cut) {
                 const Expr t = rule((*ik)(x, alpha));
                 L = (*d)(t);
-                if (closed_cells) L = L + detail::cut_cell_fluxes(x, alpha, t, *scheme_);
+                if (closed_cells) L = L + detail::cut_cell_fluxes(x, alpha, t, *scheme_, options_.closed_walls.get());
             } else if (options_.flux_limiter)
                 L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
             else
@@ -1621,11 +1624,11 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
             L = L + adjoint;
         else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative", options_.gradient_order))
             L = L + (*fiber)(alpha);
-        return ComposedOperator::create(L, {alpha}, name());
+        return ComposedOperator::create(L, {argument}, name());
     };
     const bool closes = cut && detail::has_cut_cell_closure(*space_);
     G_ = graph(closes);
-    if (closes && !limits_cut_cells() && !bounded_values) without_data_ = graph(false);
+    if (closes && !limits_cut_cells() && !bounded_values && !options_.closed_walls) without_data_ = graph(false);
 }
 
 const ComposedOperator& LieDerivative::graph(const Form& alpha) const noexcept
@@ -1671,11 +1674,20 @@ bool LieDerivative::limits_cut_cells() const
            (density && detail::positive_with_reference(*scheme_, options_.reference));
 }
 
+Expr LieDerivative::continued(const Expr& alpha) const
+{
+    if (!options_.closed_walls) return alpha;
+    // Limiters bound the physical densities.
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    return options_.closed_walls->continued(alpha, limits_cut_cells() || (e && e->options().geometric_carrier),
+                                             scheme_->is_linear_in_form() ? Linearization::Exact : Linearization::Approximate);
+}
+
 void LieDerivative::prepare_cut_cells()
 {
     // The ratios of the cut cells are their contents over their volumes.
     inverse_volume_ = std::make_shared<Form>(valuewise::divide(1, *detail::cell_volumes(space_)));
-    walls_ = detail::wall_fluxes(space_, *scheme_);
+    walls_ = detail::wall_fluxes(space_, *scheme_, options_.closed_walls);
 }
 
 Expr LieDerivative::limited_divergence(const Expr& x, const Expr& alpha, bool picard) const
@@ -1683,7 +1695,7 @@ Expr LieDerivative::limited_divergence(const Expr& x, const Expr& alpha, bool pi
     const MixingRatio& mr = options_.mixing_ratio;
     LimitedFluxes F;
     if (mr.active()) {
-        F = detail::ratio_limited_fluxes(x, alpha, mr.carrier ? Expr::parameter(*mr.carrier, "carrier") : Expr(), mr,
+        F = detail::ratio_limited_fluxes(x, alpha, mr.carrier ? continued(Expr::parameter(*mr.carrier, "carrier")) : Expr(), mr,
                                          scheme_, walls_, picard, options_.reference);
     } else if (!options_.flux_limiter) {
         F = detail::positive_fluxes(x, alpha, scheme_, walls_, picard, options_.reference);
@@ -1778,6 +1790,19 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
         if (has_cut_cells(*space))
             throw TypeError("LieDerivative: an advected density hosted on the dual complex of a grid with a "
                             "non-periodic axis (cut cells) is not supported");
+    }
+    if (options.closed_walls) {
+        if (options.reference.form)
+            throw TypeError("LieDerivative: closed walls (LieOptions::closed_walls) with a reference state are not supported");
+        int need = space->type().degree < n ? scheme->stencil_width() + 1 : 0;
+        if (has_cut_cells(*space)) {
+            need = std::max(need, 3);
+            if (!detail::has_cut_cell_closure(*space))
+                throw TypeError("LieDerivative: closed walls of dual-hosted forms need a rectilinear or structured mapped geometry");
+        }
+        if (space->manifold().topology().stencil_width() < need)
+            throw TypeError("LieDerivative: closed walls need a stencil width of at least " + std::to_string(need) +
+                            ", as exterior values do");
     }
     if (options.time_step && !options.flux_limiter)
         throw TypeError("LieDerivative: a time step (LieOptions::time_step) is for LieOptions::flux_limiter only");
@@ -2001,7 +2026,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative r
                         "mass flux divided by the face density)");
     if (limits_cut_cells()) {
         const Expr x = Expr::argument(X_->space_ptr(), "X");
-        return ComposedOperator::create(limited_divergence(x, Expr::parameter(alpha, "alpha"), false), {x}, name() + " in X")
+        return ComposedOperator::create(limited_divergence(x, continued(Expr::parameter(alpha, "alpha")), false), {x}, name() + " in X")
             ->jacobian(*X_, Linearization::Approximate);
     }
     if (has_cut_cells(*space_))

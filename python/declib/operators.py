@@ -4166,6 +4166,9 @@ class LieDerivative(NonlinearOperator):
     gradient_order : int
         2 (the default) or 4: the order of the fiber term of ``fiber="gradient"``
         (:cpp:member:`declib::LieOptions::gradient_order`).
+    closed_walls : ~declib.limiters.ClosedWalls, optional
+        Walls that nothing passes: the form is continued beyond them from inside, in the place of its exterior values. The
+        vector field needs exterior values there for second order. Not with a ``reference``.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
@@ -4174,7 +4177,8 @@ class LieDerivative(NonlinearOperator):
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
                  reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
-                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2):
+                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2,
+                 closed_walls=None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
@@ -4189,6 +4193,7 @@ class LieDerivative(NonlinearOperator):
         self.reference_carrier = reference_carrier
         self.reference_face_values = reference_face_values
         self.reference_face_order = reference_face_order
+        self.closed_walls = closed_walls
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
                                          density_order, carrier._impl if carrier is not None else None, lower,
@@ -4198,7 +4203,7 @@ class LieDerivative(NonlinearOperator):
                                          else None, reference_face_order, reference_single_pass, bool(volume),
                                          flux_limiter._impl if flux_limiter is not None else None,
                                          time_step._impl if time_step is not None else None, bool(moving_volume),
-                                         gradient_order)
+                                         gradient_order, closed_walls._impl if closed_walls is not None else None)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

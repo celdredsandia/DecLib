@@ -22,7 +22,8 @@ bool has_cut_cells(const FormSpace& space)
     return false;
 }
 
-std::shared_ptr<const WallFlux> wall_fluxes(const SpacePtr& density, const InteriorScheme& scheme)
+std::shared_ptr<const WallFlux> wall_fluxes(const SpacePtr& density, const InteriorScheme& scheme,
+                                            const std::shared_ptr<const ClosedWalls>& closed)
 {
     const DiscreteManifold& M = density->manifold();
     auto axes = stag::axis_grids(M.geometry());
@@ -33,7 +34,7 @@ std::shared_ptr<const WallFlux> wall_fluxes(const SpacePtr& density, const Inter
         if (!G.periodic && G.N < 3) return nullptr;
     }
     const auto* e = dynamic_cast<const ExtrusionScheme*>(&scheme);
-    return WallFlux::create(density, e && e->options().reconstruction == Reconstruction::Upwind ? 2 : 3);
+    return WallFlux::create(density, e && e->options().reconstruction == Reconstruction::Upwind ? 2 : 3, closed);
 }
 
 std::shared_ptr<const InteriorScheme> with_physical_densities(const std::shared_ptr<const InteriorScheme>& scheme,

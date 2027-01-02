@@ -1493,6 +1493,12 @@ cores, so entries running side by side would share them.
    a limiter, and deviations from them that keep their range; smooth data get the operator of the scheme, unlimited; the graph
    written out with ``LimitedFlux``; the contract of the Jacobians, a Taylor test, the
    derivative in the vector field and its pairing adjoint, all inputs of the graph; refusals.
+``test_closed_walls.cpp``
+   ``ClosedWalls``: the continuation beyond walls reproduces products of parabolas in 1D-3D, on both complexes and all
+   layouts, and keeps the data of open walls; no density passes closed walls, with a mixing ratio, a bound and a flux
+   limiter, on mapped grids too, whatever the data; a uniform density stays uniform; ``LieDerivative`` of 0-, 1- and 2-forms
+   along slip walls is second order on the cut cells; the contract of the continuation and of the Lie derivatives, second
+   derivatives and matrices included; refusals.
 ``test_wall_flux.cpp``
    Densities on dual cells cut by walls, in 1D-3D, uniform and irregular layouts, mapped grids, open and
    closed walls: ``WallFlux`` closes the cells as the unlimited ``LieDerivative`` does;

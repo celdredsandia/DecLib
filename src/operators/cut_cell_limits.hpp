@@ -16,7 +16,8 @@ namespace declib::detail {
 
 // The fluxes through the walls of `density` that go with the extrusion `scheme` (the upwind reconstruction extrapolates
 // linearly to outflow walls, as the closure of the Lie derivative does), or null where the grid is too small for them.
-[[nodiscard]] std::shared_ptr<const WallFlux> wall_fluxes(const SpacePtr& density, const InteriorScheme& scheme);
+[[nodiscard]] std::shared_ptr<const WallFlux> wall_fluxes(const SpacePtr& density, const InteriorScheme& scheme,
+                                                          const std::shared_ptr<const ClosedWalls>& closed = nullptr);
 
 // `scheme` with physical densities on mapped grids (ExtrusionOptions::geometric_carrier); itself elsewhere and for
 // schemes that are no extrusion.
