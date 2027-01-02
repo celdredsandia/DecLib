@@ -311,6 +311,74 @@ TEST(CurvilinearExtrusion, LieDerivativeConverges)
         }
 }
 
+// d of a trigonometric form in 2D.
+FormFunction derivative_of(const test::TrigForm& f)
+{
+    return [f](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = f.k == 0 ? f.df(0, 0, x) : f.df(1, 0, x) - f.df(0, 1, x);
+        if (f.k == 0) v[1] = f.df(0, 1, x);
+    };
+}
+
+TEST(CurvilinearExtrusion, LieDerivativeOfAFluxKeepsTheVelocityOrder)
+{
+    // A flux on a curved grid gives det J times the velocity, averaged over the faces. With a velocity order of 4 or more
+    // the average of the velocity itself is taken from it, and the Lie derivative converges as with a vector field.
+    const auto U = test::smooth_velocity();
+    for (int order : {2, 4})
+        for (const auto& m : mappings)
+            for (bool flux : {true, false})
+                for (int k = 0; k <= 2; ++k) {
+                    const auto s = scheme(Reconstruction::WENO5, order);
+                    Real e[2];
+                    for (int g = 0; g < 2; ++g) {
+                        const auto M = perturbed_manifold(2, 24 << g, m, s->stencil_width());
+                        const Form X = velocity_space(M, flux)->from_vector_field(test::vector_of(U, 2), velocity_kind(flux), {6});
+                        const auto V = M->space(k, Orientation::Straight);
+                        const test::TrigForm f{2, k, {1, 1, 1}};
+                        Form lie = V->zeros();
+                        LieDerivative::create(X, V, s)->apply(test::from_components(V, f.value(), {6}), lie);
+                        Form want = V->zeros();
+                        if (k < 2) want.axpy(1, test::from_components(V, test::interior_of(U, derivative_of(f), 2, k + 1), {6}));
+                        if (k > 0) {
+                            const auto R = M->space(k - 1, Orientation::Straight);
+                            want.axpy(1, (*ExteriorDerivative::create(R))(test::from_components(R, test::interior_of(U, f.value(), 2, k), {6})));
+                        }
+                        e[g] = test::diff_max(lie, want) / want.norm_max();
+                    }
+                    const Real rate = std::log2(e[0] / e[1]);
+                    PetscPrintf(PETSC_COMM_WORLD, "  L_X order %d k=%d %-6s %-18s %.2e %.2e rate %.2f\n", order, k, flux ? "flux" : "vector",
+                                test::mapping_name(m), double(e[0]), double(e[1]), double(rate));
+                    EXPECT_GT(rate, order == 2 ? 1.7 : 3.4) << "order " << order << " k=" << k << (flux ? " flux" : " vector");
+                }
+}
+
+TEST(CurvilinearExtrusion, LieDerivativeOfAFluxIsDifferentiableInIt)
+{
+    // The centered Lie derivative is bilinear: its derivative in the flux X, applied to W, is L_W alpha, with the velocity
+    // averaged from the flux, on periodic grids and between walls.
+    for (const bool periodic : {true, false})
+        for (const auto& m : mappings)
+            for (int k = 0; k <= 2; ++k) {
+                const auto s = scheme(Reconstruction::Centered, 4);
+                const auto M = periodic ? perturbed_manifold(2, 8, m, 4) : annulus_manifold(2, 8, m, 4);
+                const auto XS = velocity_space(M, true);
+                const auto V = M->space(FormType{k, Orientation::Twisted, k == 1 ? Bundle::tangent(2) : Bundle::scalar()});
+                if (!periodic && V->cells().complex == Complex::Dual) continue;
+                const Form X = test::random_form(XS), W = test::random_form(XS), a = test::random_form(V);
+                LieOptions o;
+                o.gradient_order = 4;
+                const std::string name = (periodic ? "periodic k=" : "walls k=") + std::to_string(k) + " " + test::mapping_name(m);
+                const auto L = LieDerivative::create(X, V, s, o);
+                test::check_linear_contract(L->jacobian(a), name + ", in the form");
+                const OpPtr J = L->vector_field_jacobian(a);
+                test::check_linear_contract(J, name + ", in the flux");
+                Form want = V->zeros();
+                LieDerivative::create(W, V, s, o)->apply(a, want);
+                EXPECT_LT(test::diff_max((*J)(W), want), 1e-12 * (1 + want.norm_max())) << name;
+            }
+}
+
 TEST(CurvilinearExtrusion, ConservesTheTotal)
 {
     // L_X rho = d i_X rho for a twisted n-form: its total vanishes on a

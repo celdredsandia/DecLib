@@ -464,7 +464,7 @@ Form fiber_part(const Form& X, const SpacePtr& V, const Form& t, int order)
 TEST(LieDerivative, FiberTermOfFourthOrder)
 {
     // Against the integrals of the exact product, for forms of every degree on both complexes: fourth order on periodic
-    // grids, uniform and mapped, and 2.5 or more in the mean square with walls, where the product has no correction.
+    // grids, uniform and mapped, and in the mean square with walls.
     const test::VectorField U = test::smooth_velocity();
     for (const int grid : {0, 1, 2}) // periodic, with walls, mapped
         for (int n = 1; n <= 2; ++n)
@@ -472,7 +472,7 @@ TEST(LieDerivative, FiberTermOfFourthOrder)
                 for (Rep rep : reps)
                     for (int k = 0; k <= n; ++k)
                         for (const bool cotangent : {false, true}) {
-                            if (grid == 2 && (rep == Rep::Flux || n == 1)) continue;
+                            if (grid == 2 && n == 1) continue;
                             const FieldKind kind = n == 2 && k == 1 ? FieldKind::OneForm : FieldKind::Components;
                             const auto error = [&](PetscInt N, int order) {
                                 const auto M = grid == 2
@@ -489,13 +489,15 @@ TEST(LieDerivative, FiberTermOfFourthOrder)
                                 VecAXPY(want.global_vec(), -1, got.global_vec());
                                 return (grid == 1 ? want.norm2() : want.norm_max()) / size;
                             };
-                            const Real e1 = error(16, 4), e2 = error(32, 4), low = error(32, 2);
+                            // In 1D the velocity has half the wave length, and walls need more cells for it.
+                            const PetscInt N = grid == 1 && n == 1 ? 64 : 16;
+                            const Real e1 = error(N, 4), e2 = error(2 * N, 4), low = error(2 * N, 2);
                             const std::string what = std::to_string(n) + "D k=" + std::to_string(k) + " " + test::mapping_name(m) +
                                                      (rep == Rep::Flux ? " flux" : " vector") + (cotangent ? " covectors" : " vectors") +
                                                      " grid " + std::to_string(grid);
                             PetscPrintf(PETSC_COMM_WORLD, "  %-60s %.2e %.2e rate %.2f, order 2: %.2e\n", what.c_str(), double(e1), double(e2),
                                         double(std::log2(e1 / e2)), double(low));
-                            EXPECT_GT(std::log2(e1 / e2), grid == 1 ? 2.4 : 3.4) << what;
+                            EXPECT_GT(std::log2(e1 / e2), 3.4) << what;
                             EXPECT_LT(e2, low) << what;
                         }
 }

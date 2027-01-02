@@ -2995,9 +2995,16 @@ rectilinear grid:
 - a flux :math:`F` (twisted :math:`(n-1)`-form) is the pull-back of
   :math:`i_X \mathrm{vol} = i_{\hat X} (\det J)\, \widehat{\mathrm{vol}}`, so the
   reference velocity is :math:`\hat u^b = (-1)^b F / (|\hat f| \det J)` with
-  :math:`\det J` at the face centre. That conversion is second order, so on a
-  curved map flux velocities converge at second order whatever the velocity
-  order; vector velocities keep it.
+  :math:`\det J` at the face centre. That conversion is second order.
+  :cpp:class:`declib::LieDerivative` with a velocity order of 4 or 6 corrects it: with :math:`q` the
+  average of :math:`\det J\, \hat u` over the reference face and :math:`g = 1 / \det J`, it gives the
+  interior products the flux whose velocity is
+  :math:`\overline{g q} = \bar g\, q + \sum_t \mathrm{cov}(g, \xi_t)\, \partial_{\xi_t} q`, with the
+  differences taken between faces in the plane of the face. A Lie derivative by a flux then
+  converges like one by a vector (WENO5 on a wavy grid, 24 to 48 cells: rates 4.7 to 4.9 for every
+  degree, 2.1 before). A flux that is zero on a wall stays zero there. ``InteriorProduct`` by itself,
+  exterior values, ``geometric_carrier`` (which reads the flux itself), mixing ratios and the flux
+  limiter keep the plain conversion.
 
 Everything built on the interior product follows: its exact adjoint, the
 Lie derivative of scalar and trivial-bundle forms (with inflow data on open
@@ -4318,11 +4325,11 @@ average over each target cell to fourth order (``VelocityGradient`` of
 order 4, from the values of :math:`X` directly), and the product with the
 form carries the correction for the average of a product,
 :math:`\tfrac{1}{12} \partial_i G\, \partial_i T\, h_i^2` per axis along which
-the cells extend, except in the cells next to a wall. The term converges at
-order 4 on periodic uniform and smoothly mapped grids, for forms of every
-degree on both complexes, and at 2.5 to 3 in the mean square with walls. It
-needs at least five cells per axis and two ghost layers, and on a mapped
-geometry a vector velocity: a flux is refused there.
+the cells extend. Next to walls the differences are one-sided and keep their
+order. The term converges at order 4 for forms of every degree on both complexes, for vector and flux
+velocities, on periodic uniform and smoothly mapped grids (in the maximum) and with walls (in the mean
+square). It needs at least five cells per axis and two ghost layers. The gradient of a flux on a mapped
+geometry is that of :math:`X = (J / \det J)\, q`, by the product rule from :math:`q`.
 
 .. code-block:: cpp
 
@@ -4361,6 +4368,19 @@ reconstructions; for the others the Jacobian differentiates the WENO weights
 too, and ``approximate_jacobian()`` freezes them. It converges at
 second order for centered and WENO (first for upwind) and needs no uniform
 grid.
+
+That pairing of the integrals of :math:`m` with values of :math:`u` is itself second order, so no operator of fourth order
+can do zero work in it. With ``LieOptions::gradient_order = 4`` the integrals pair with
+:math:`v = R u`, :math:`R = \prod_a (1 - \delta_a^2 / 24)` with the second differences :math:`\delta_a^2`, which is what makes
+:math:`\sum_i m_i \cdot v_i` fourth order:
+
+.. math::
+
+   L_u m = K_m P v - P K_m^\dagger v, \qquad P = \prod_a (1 + \delta_a^2 / 24), \qquad \langle L_u m, v \rangle = 0
+
+to round-off, and :math:`P v = u` to fourth order. With WENO5 and a velocity order of 4 it converges at rates 4.5 on a uniform
+and 4.3 on a wavy periodic grid, with errors up to twice those of the velocity-gradient term. It needs a periodic uniform
+grid (or reference grid): next to walls no symmetric :math:`P` is consistent.
 
 With ``LieOptions::reference`` the reconstruction in :math:`K_m` is that of the
 transport term: the face values of the deviation plus those of the reference

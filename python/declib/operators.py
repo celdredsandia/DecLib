@@ -4164,7 +4164,7 @@ class LieDerivative(NonlinearOperator):
         With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
         compresses may raise it; ``False`` for the volume at rest.
     gradient_order : int
-        2 (the default) or 4: the order of the fiber term of ``fiber="gradient"``
+        2 (the default) or 4: the order of the fiber term; 4 with ``fiber="adjoint"`` on periodic uniform grids only
         (:cpp:member:`declib::LieOptions::gradient_order`).
     """
 
