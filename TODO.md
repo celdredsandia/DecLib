@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 13 |  | 16 |
 | [3. Hodge stars](#3-hodge-stars) |  | 8 | 16 | 11 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 7 | 17 | 11 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -376,9 +376,8 @@ WENO5 measures fifth order for every degree in
 - **Fix: full WENO order for every degree.** The Lie derivative of a
   top-degree form, d i_X α, converges more slowly than i_X α on coarse
   grids, because it differences the WENO error (try another splitting).
-  The fiber term on tangent and cotangent bundles is fourth order with
-  `gradient_order = 4`; a flux velocity on mapped grids, the cells next to
-  walls and the adjoint fiber term are left at second order.
+  The adjoint fiber term is fourth order on periodic uniform grids only:
+  walls need another pairing, with boundary weights.
 - **Fix: inflow and outflow closures.** On dual-hosted forms the cut
   boundary cells are closed by boundary fluxes and are first order relative
   to the values of k-forms, k ≥ 1 (one-sided stencils on the cut cells
@@ -398,10 +397,6 @@ WENO5 measures fifth order for every degree in
   quarter-cell jittered grid; centered within 1%; study section 7.4). A
   free-stream preserving variant would reconstruct physical densities and
   multiply by the physical flux cochain, with its own frozen linearization.
-- **Fix: flux velocities on curved maps.** The reference velocity divides
-  each face flux by `det J` at the face centre, which caps velocity orders
-  4 and 6 at second order (vector velocities keep them); deconvolve the
-  reference flux density first.
 - **New: `SkewLieDerivative` for k-forms, k ≥ 1, on non-periodic grids.**
   Only primal-hosted 0-forms are supported. Constant extrapolation keeps
   the summation-by-parts identity but is zeroth order locally, and linear

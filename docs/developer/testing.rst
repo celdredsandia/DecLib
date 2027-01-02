@@ -815,6 +815,8 @@ cores, so entries running side by side would share them.
    (fourth order on the perturbed map and the annulus, rates printed), its
    Jacobian against a Taylor expansion, and the stencil width of 3 it
    needs there.
+   A Lie derivative by a flux on the perturbed map converges as one by a vector (WENO5: above 3.4 with velocity
+   order 4, second order with 2), and its derivative in the flux is exact, with and without walls.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
@@ -1942,9 +1944,9 @@ cores, so entries running side by side would share them.
    tangent and cotangent bundles, and the velocity gradient is exact for
    affine fields (on bounded grids with every layout) and second order for
    smooth ones. The fiber term of ``gradient_order = 4`` converges at order 4
-   against exact integrals (periodic and mapped grids, every degree; 2.5 or
-   more in the mean square with walls), with exact derivatives, and refuses
-   grids that are too small and fluxes on mapped grids.
+   against exact integrals (periodic and mapped grids and, in the mean square, with
+   walls; every degree, vectors and fluxes), with exact derivatives, and refuses
+   grids that are too small.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),

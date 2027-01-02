@@ -216,8 +216,10 @@ std::vector<Term> fourth_order(const stag::AxisGrid& G, const Along& from, const
     if (!G.periodic) {
         const int last = G.N - (from.centred ? 1 : 0);
         if (first < 0 || first + cnt - 1 > last) {
-            cnt = std::max(cnt, 4);
-            first = first < 0 ? 0 : last - cnt + 1;
+            // One-sided, a difference takes a point more to keep the order.
+            const bool low = first < 0;
+            cnt = deriv ? 5 : 4;
+            first = low ? 0 : last - cnt + 1;
         }
     }
     Real lo[sd::max_moment_points], hi[sd::max_moment_points], w[sd::max_moment_points], v[sd::max_moment_points];
@@ -239,6 +241,36 @@ std::vector<Term> fourth_order(const stag::AxisGrid& G, const Along& from, const
     return terms;
 }
 
+// J / det J of the map at the reference point xi (P[0]) and its derivative along each reference axis (P[1 + b]), from the
+// values at five points half a cell apart, inside the walls.
+void piola(const MappedGeometry& map, int n, const std::array<stag::AxisGrid, 3>& G, const Real* xi, Real (*P)[9])
+{
+    constexpr int points = 5;
+    const std::size_t N = static_cast<std::size_t>(n);
+    std::vector<Real> at, J((1 + N * points) * N * N);
+    Real pos[3][points];
+    at.insert(at.end(), xi, xi + n);
+    for (int b = 0; b < n; ++b) {
+        Real first = xi[b] - G[b].h;
+        if (!G[b].periodic) first = std::clamp(first, G[b].vertex(0), G[b].vertex(G[b].N) - 2 * G[b].h);
+        for (int q = 0; q < points; ++q) {
+            pos[b][q] = first + Real(0.5) * q * G[b].h;
+            at.insert(at.end(), xi, xi + n);
+            at[at.size() - N + static_cast<std::size_t>(b)] = pos[b][q];
+        }
+    }
+    stag::grid_jacobian(map, at, J);
+    const unsigned all = (1u << n) - 1u;
+    const auto value = [&](std::size_t p, int e) { return J[p * N * N + static_cast<std::size_t>(e)] / sd::minor_det(&J[p * N * N], n, all, all); };
+    for (int e = 0; e < n * n; ++e) P[0][e] = value(0, e);
+    for (int b = 0; b < n; ++b) {
+        Real w[points];
+        sd::moment_weights(points, pos[b], pos[b], xi[b], xi[b], 1, w);
+        for (int e = 0; e < n * n; ++e)
+            for (int q = 0; q < points; ++q) P[1 + b][e] += w[q] * value(static_cast<std::size_t>(1 + b * points + q), e);
+    }
+}
+
 } // namespace
 
 // The rows act on X itself: no proxy at the cell centres in between, whose averages are second order.
@@ -249,9 +281,6 @@ void VelocityGradient::assemble_fourth_order(const FormSpace& target)
     const std::string who = "VelocityGradient of order 4";
     const bool flux = representation_of(domain_->type(), n) == VectorRepresentation::Flux;
     const auto* mapped = dynamic_cast<const MappedGeometry*>(&M.geometry());
-    if (mapped && flux)
-        throw TypeError(who + ": on a mapped geometry the velocity has to be a vector-valued 0-form; the reference velocity of a "
-                              "flux is second order there");
     const std::array<stag::AxisGrid, 3> G = grids_of(M.geometry());
     for (int a = 0; a < n; ++a)
         if (G[a].N < 5) throw TypeError(who + ": needs at least 5 cells along each axis");
@@ -265,12 +294,16 @@ void VelocityGradient::assemble_fourth_order(const FormSpace& target)
     const Complex xc = domain_->cells().complex, yc = range_->cells().complex;
     const int storage = yc == Complex::Primal ? target.type().degree : n - target.type().degree;
 
-    // A flux is divided by the measure of its face, with the sign of the unit velocity's flux through it.
+    // A flux is divided by the measure of its face, with the sign of the unit velocity's flux through it: on a mapped
+    // geometry that of the reference face, which leaves the average over it of det J times the reference velocity.
     std::optional<Form> unit;
     const PetscScalar* measure = nullptr;
     if (flux) {
-        unit.emplace(domain_->from_function([n](std::span<const Real>, std::span<Scalar> v) { std::fill_n(v.begin(), n, Scalar(1)); },
-                                            n == 1 ? FieldKind::Components : FieldKind::NMinusOneForm));
+        unit.emplace(domain_->zeros());
+        const Geometry& measured = mapped ? *stag::reference_geometry(M.geometry()) : M.geometry();
+        measured.de_rham(components_of([n](std::span<const Real>, std::span<Scalar> v) { std::fill_n(v.begin(), n, Scalar(1)); },
+                                       n == 1 ? FieldKind::Components : FieldKind::NMinusOneForm, domain_->type(), n),
+                         *unit);
         DECLIB_PETSC(VecGetArrayRead(unit->local_vec(), &measure));
     }
     // The values of component a: their stratum and slot.
@@ -312,10 +345,26 @@ void VelocityGradient::assemble_fourth_order(const FormSpace& target)
                             if (!sd::inverse_jacobian(J.data(), n, jinv, mapped->is_orthogonal()))
                                 throw Error("VelocityGradient: singular Jacobian of the map");
                         }
+                        // X = (J / det J) q with the reference flux density q: P is J / det J at the point, then its
+                        // derivative along each reference axis, and grad X = P grad q + (grad P) q.
+                        Real P[4][9] = {};
+                        if (mapped && flux) piola(*mapped, n, G, xi, P);
+                        // The weight w of the value at `col` of component a, in row (i, c) for every c.
+                        const auto add = [&](PetscInt col, int i, int b, Scalar w) {
+                            for (int c = 0; c < n; ++c) {
+                                if (!mapped && c != b) continue;
+                                const Scalar wc = mapped ? w * jinv[b * n + c] : w;
+                                if (wc == Scalar(0)) continue;
+                                ri.push_back(yl.index(ii, jj, kk, ys.s[ystratum][i * n + c]));
+                                ci.push_back(col);
+                                vals.push_back(wc);
+                            }
+                        };
                         for (int a = 0; a < n; ++a) {
                             const unsigned S = stratum_of(a);
                             const int slot = xs.s[sd::stratum_index(S, n)][flux ? 0 : a];
-                            for (int b = 0; b < n; ++b) {
+                            // b == n: the values of q themselves, for (grad P) q.
+                            for (int b = 0; b < (mapped && flux ? n + 1 : n); ++b) {
                                 std::vector<Term> terms[3];
                                 for (int c = 0; c < 3; ++c) {
                                     if (c >= n) {
@@ -332,13 +381,14 @@ void VelocityGradient::assemble_fourth_order(const FormSpace& target)
                                         for (const auto& tx : terms[0]) {
                                             const PetscInt col = xl.index(tx.p, ty.p, tz.p, slot);
                                             const Scalar w = share * tx.w * ty.w * tz.w / (flux ? measure[col] : Scalar(1));
-                                            for (int c = 0; c < n; ++c) {
-                                                if (!mapped && c != b) continue;
-                                                const Scalar wc = mapped ? w * jinv[b * n + c] : w;
-                                                if (wc == Scalar(0)) continue;
-                                                ri.push_back(yl.index(ii, jj, kk, ys.s[ystratum][a * n + c]));
-                                                ci.push_back(col);
-                                                vals.push_back(wc);
+                                            if (!(mapped && flux)) {
+                                                add(col, a, b, w);
+                                                continue;
+                                            }
+                                            for (int i = 0; i < n; ++i) {
+                                                if (b < n) add(col, i, b, w * P[0][i * n + a]);
+                                                else
+                                                    for (int e = 0; e < n; ++e) add(col, i, e, w * P[1 + e][i * n + a]);
                                             }
                                         }
                             }

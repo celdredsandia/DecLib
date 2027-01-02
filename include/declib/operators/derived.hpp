@@ -391,11 +391,14 @@ struct LieOptions {
     /// @brief How the fiber term on tangent and cotangent bundles is built.
     LieFiber fiber = LieFiber::Gradient;
     /**
-     * @brief Order of the fiber term with LieFiber::Gradient: 2 or 4.
+     * @brief Order of the fiber term: 2 or 4.
      *
      * With 4 the velocity gradient is the average over the cells to fourth order (VelocityGradient of order 4), and
      * the product with the form has the correction for the average of a product, as in the extrusion with velocity
      * order 4: smooth tangent- and cotangent-valued forms then converge with the order of that transport.
+     *
+     * With LieFiber::Adjoint and 4 the operator does no work on \f$v = u - \delta^2 u / 24\f$ (along each axis) instead
+     * of on \f$u\f$, see LieDerivative; periodic uniform grids only.
      */
     int gradient_order = 2;
     /**
@@ -509,8 +512,8 @@ struct LieOptions {
  * cochain value: it is exact for affine \f$X\f$ (translations,
  * rotations, uniform strains) and second order otherwise, which caps the
  * order of the higher-order reconstructions at two for non-affine \f$X\f$. With
- * LieOptions::gradient_order 4 the term is fourth order (and third in the
- * cells beside walls), on uniform and mapped grids.
+ * LieOptions::gradient_order 4 the term is fourth order, on uniform and
+ * mapped grids, with and without walls.
  * It needs a uniform grid; on non-periodic axes VelocityGradient uses
  * one-sided stencils. Custom bundles have no Lie derivative and throw
  * TypeError.
@@ -556,6 +559,16 @@ struct LieOptions {
  * operator does no work on \f$u\f$ whatever the reference is. On a grid with a non-periodic axis it
  * needs the form on the primal complex and second-order velocity
  * interpolation.
+ *
+ * With LieOptions::gradient_order 4 the integrals of \f$m\f$ pair with \f$v = R u\f$, \f$R = \prod_a (1 - \delta_a^2 / 24)\f$,
+ * as a pairing of fourth order needs, and \f$L_u m = K_m P v - P K_m^\dagger v\f$ with
+ * \f$P = \prod_a (1 + \delta_a^2 / 24)\f$: \f$\langle L_u m, v \rangle = 0\f$, and the term is fourth order on periodic
+ * uniform and mapped grids with a velocity order of 4 or more. TypeError on other grids.
+ *
+ * **Fluxes on mapped grids.** An interior product divides a flux by the reference measure of its face times
+ * \f$\det J\f$ at the centre, a velocity of second order. With a velocity order of 4 or 6 this operator
+ * gives its interior products the flux of the averaged velocity instead, to fourth order (not its exterior values, and not
+ * with ExtrusionOptions::geometric_carrier, a mixing ratio or a flux limiter, which read the flux itself).
  *
  * **Density-weighted velocity.** With LieOptions::density = \f$\rho\f$ (a
  * twisted scalar \f$n\f$-form), @p X is a mass flux \f$F\f$ (a twisted
@@ -801,6 +814,8 @@ private:
     // divergence of the limited fluxes
     // through the faces and the walls (WallFlux), and the forms it needs.
     [[nodiscard]] bool limits_cut_cells() const;
+    // The map from the flux X to the one that gives the interior products its velocity to fourth order, or null.
+    [[nodiscard]] OpPtr averaged_velocity() const;
     void prepare_cut_cells();
     [[nodiscard]] Expr limited_divergence(const Expr& x, const Expr& alpha, bool picard) const;
     void refresh_velocity() const;

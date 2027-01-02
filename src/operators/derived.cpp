@@ -31,6 +31,7 @@
 #include "operators/cut_cell_closure.hpp"
 #include "operators/cut_cell_limits.hpp"
 #include "operators/exterior_channel.hpp"
+#include "operators/flux_velocity.hpp"
 #include "operators/extrusion_statements.hpp"
 #include "operators/frozen_extrusion.hpp"
 #include "operators/limiter_cells.hpp"
@@ -108,10 +109,10 @@ private:
 // average of a product is the product of the averages plus, along each axis a on which the cells extend, w_a^2 / 12
 // times the product of the derivatives. With central differences of the averages that is
 //
-//   y_c = sum_b sign (g alpha_b + sum_a k_a (g_+ - g_-)(alpha_b+ - alpha_b-)),   k_a = 1/48,
+//   y_c = sum_b sign (g alpha_b + sum_a k_a (g_+ - g_-)(alpha_b+ - alpha_b-)),   k_a = 1/48.
 //
-// as in the extrusion's product correction, and left out where that leaves it out: where a neighbour along a is not a
-// whole cell of the same width (beside walls).
+// Beside walls, and where the widths of the cells differ, the differences are those of the parabola through the averages
+// over the nearest three cells.
 class FiberContraction4 final : public detail::StatementNode {
 public:
     FiberContraction4(const SpacePtr& form, const SpacePtr& gradient, bool transpose, std::function<void(Stencil&)> statements)
@@ -143,17 +144,32 @@ NaryPtr fiber_contraction4(const SpacePtr& form, const SpacePtr& gradient, bool 
     auto grids = stag::axis_grids(geometry);
     if (!grids) grids = stag::reference_axis_grids(geometry);
     if (!grids) throw TypeError("fiber term of order 4: needs a rectilinear or structured mapped geometry");
-    // k_a by the index along a of cells that extend along it: primal cells, or dual cells around the vertices.
-    std::vector<std::vector<Scalar>> k(static_cast<std::size_t>(n));
+    // On axes with walls: by offset -2 to 2, the weights of the values in w_a / sqrt(12) times the derivative at the centre
+    // of a cell that extends along a, by its index: of averages (g), and of integrals (the form).
+    constexpr int reach = 2, points = 3;
+    using Weights = std::array<std::vector<Scalar>, 2 * reach + 1>;
+    std::array<Weights, 3> averages, integrals;
     for (int a = 0; a < n; ++a) {
         const stag::AxisGrid& G = (*grids)[static_cast<std::size_t>(a)];
         if (G.periodic) continue;
-        const auto width = [&](int i) { return dual ? G.centre(i) - G.centre(i - 1) : G.vertex(i + 1) - G.vertex(i); };
-        const int first = dual ? 1 : 0, last = G.N - 1; // the whole cells
-        for (int i = 0; i <= G.N; ++i) {
-            bool same = i > first && i < last;
-            for (int s = -1; s <= 1 && same; ++s) same = std::abs(width(i + s) - G.h) < 1e-12 * G.h;
-            k[static_cast<std::size_t>(a)].push_back(same ? Scalar(1) / 48 : Scalar(0));
+        const int count = dual ? G.N + 1 : G.N;
+        for (int q = 0; q <= 2 * reach; ++q)
+            for (auto* w : {&averages, &integrals})
+                (*w)[static_cast<std::size_t>(a)][static_cast<std::size_t>(q)].assign(static_cast<std::size_t>(G.N + 1), Scalar(0));
+        for (int i = 0; i < count; ++i) {
+            const int first = std::clamp(i - 1, 0, count - points);
+            Real lo[points], hi[points], w[points], tlo = 0, thi = 0;
+            for (int q = 0; q < points; ++q) stag::detail::cell_extent(G, first + q, true, dual, false, lo[q], hi[q]);
+            stag::detail::cell_extent(G, i, true, dual, false, tlo, thi);
+            const Real c = Real(0.5) * (tlo + thi), width = thi - tlo;
+            if (!stag::detail::moment_weights(points, lo, hi, c, c, 1, w))
+                throw Error("fiber term of order 4: the cells beside a wall do not determine a derivative");
+            for (int q = 0; q < points; ++q) {
+                const std::size_t at = static_cast<std::size_t>(first + q - i + reach), row = static_cast<std::size_t>(i);
+                const Real v = w[q] * width / std::sqrt(Real(12));
+                averages[static_cast<std::size_t>(a)][at][row] = v;
+                integrals[static_cast<std::size_t>(a)][at][row] = v * width / (hi[q] - lo[q]);
+            }
         }
     }
     const auto statements = [=](Stencil& s) {
@@ -162,9 +178,9 @@ NaryPtr fiber_contraction4(const SpacePtr& form, const SpacePtr& gradient, bool 
             o[static_cast<std::size_t>(a)] = m;
             return o;
         };
-        const auto weight = [&](int a, int shift) {
-            const auto& t = k[static_cast<std::size_t>(a)];
-            return t.empty() ? s.constant(Scalar(1) / 48) : s.table(a, t, shift);
+        const auto walls = [&](int a) { return !averages[static_cast<std::size_t>(a)][0].empty(); };
+        const auto weight = [&](const std::array<Weights, 3>& w, int a, int m, int shift) {
+            return s.table(a, w[static_cast<std::size_t>(a)][static_cast<std::size_t>(m + reach)], shift);
         };
         const Scalar sign = cotangent ? 1 : -1;
         for (const unsigned T : s.range_strata())
@@ -178,11 +194,27 @@ NaryPtr fiber_contraction4(const SpacePtr& form, const SpacePtr& gradient, bool 
                     for (int a = 0; a < n; ++a) {
                         if ((((T >> a) & 1u) != 0) == dual) continue;
                         const auto slope = [&](int m) { return s.read(0, T, at(a, m + 1), b) - s.read(0, T, at(a, m - 1), b); };
-                        if (transpose)
-                            v += weight(a, -1) * slope(-1) * s.read(1, T, at(a, -1), from) -
-                                 weight(a, 1) * slope(1) * s.read(1, T, at(a, 1), from);
-                        else
-                            v += weight(a, 0) * slope(0) * (s.read(1, T, at(a, 1), from) - s.read(1, T, at(a, -1), from));
+                        const StencilValue k = s.constant(Scalar(1) / 48);
+                        if (walls(a)) {
+                            // The cell i whose differences read this one (with `transpose`) at the offset m, or this cell.
+                            const auto derivative = [&](int i, int m) {
+                                StencilValue d = s.constant(0);
+                                for (int l = -reach; l <= reach; ++l)
+                                    if (std::abs(l - m) <= reach) d += weight(integrals, a, l, i) * s.read(0, T, at(a, i + l), b);
+                                return d;
+                            };
+                            for (int m = -reach; m <= reach; ++m)
+                                if (transpose) v += weight(averages, a, m, -m) * derivative(-m, m) * s.read(1, T, at(a, -m), from);
+                            if (!transpose) {
+                                StencilValue d = s.constant(0);
+                                for (int m = -reach; m <= reach; ++m) d += weight(averages, a, m, 0) * s.read(1, T, at(a, m), from);
+                                v += derivative(0, 0) * d;
+                            }
+                        } else if (transpose) {
+                            v += k * (slope(-1) * s.read(1, T, at(a, -1), from) - slope(1) * s.read(1, T, at(a, 1), from));
+                        } else {
+                            v += k * slope(0) * (s.read(1, T, at(a, 1), from) - s.read(1, T, at(a, -1), from));
+                        }
                     }
                     if (transpose) s.assign(T, sign * v, comp);
                     else y += v;
@@ -1259,8 +1291,24 @@ private:
 // so K_m^dagger u = S_W A_m^T c: A_m^T is the transpose in the velocity of the frozen extrusion E(u, m; ., m).
 // Its derivatives in m are those of E, the weights included; with `picard` Picard linearizations freeze them. A
 // reference state is part of A_m, which is then affine in m.
-Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d, bool picard)
+//
+// This pairs the integrals of m with values of u, which is second order. To fourth order the integrals pair with
+// v = R u, R = 1 - d^2 / 24 along each axis: then u = P v, P = 1 + d^2 / 24, is the velocity that transports, and
+//
+//   <K_m P v, v>_V - <P K_m^dagger v, v>_V = 0.
+//
+// `values` is v there (else null), and the term -P K_m^dagger v; the caller passes u = P v.
+Expr adjoint_fiber(const Expr& u, const Expr& m, const SpacePtr& V, const InteriorProduct& ik, const OpPtr& d, bool picard,
+                   const Expr& values)
 {
+    if (values) {
+        const SpacePtr& U = values.space();
+        Form sw = pairing_signs(U);
+        sw.scale(-1);
+        const Expr c = (*transpose(d))((*diagonal(pairing_signs(V)))((*layout_identity(U, V))(values)));
+        const Expr t = (*layout_identity(U, V))((*diagonal(std::move(sw)))(ik.transpose_in_velocity(u, m, c, picard)));
+        return (*detail::cell_averages(V, false))(t);
+    }
     const SpacePtr& U = u.space();
     const Form sv = pairing_signs(V);
     Form sw = pairing_signs(U);
@@ -1378,11 +1426,13 @@ public:
     // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
                            LieFiber fiber, int gradient_order = 2, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
-                           const Form* dref = nullptr, SwitchDerivative rule = SwitchDerivative::Included)
-        : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
+                           const Form* dref = nullptr, SwitchDerivative rule = SwitchDerivative::Included, OpPtr averaged = nullptr)
+        : X_(&X), alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr()), averaged_(std::move(averaged))
     {
-        const auto frozen = [&X, rule](const InteriorProduct& ik, const Form& a) {
-            return rule == SwitchDerivative::Held ? ik.held_jacobian_left(X, a) : ik.approximate_jacobian_left(X, a);
+        if (averaged_) velocity_ = std::make_unique<Form>(domain_->zeros());
+        const Form& U = averaged_ ? *velocity_ : X;
+        const auto frozen = [&U, rule](const InteriorProduct& ik, const Form& a) {
+            return rule == SwitchDerivative::Held ? ik.held_jacobian_left(U, a) : ik.approximate_jacobian_left(U, a);
         };
         const int n = range_->manifold().dimension();
         const int k = range_->type().degree;
@@ -1400,10 +1450,14 @@ public:
             const OpPtr t = frozen(*ik1, *da_);
             transport = transport ? transport + t : t;
         }
+        const OpPtr frozen_transport = transport;
+        if (averaged_) transport = transport * averaged_;
         op_ = transport;
         const BundleKind kind = range_->type().bundle.kind();
         if (kind == BundleKind::Tangent || kind == BundleKind::Cotangent) {
-            if (fiber == LieFiber::Adjoint)
+            if (fiber == LieFiber::Adjoint && gradient_order == 4)
+                op_ = transport - detail::cell_averages(range_, false) * frozen_transport->pairing_adjoint() * detail::cell_averages(domain_, true);
+            else if (fiber == LieFiber::Adjoint)
                 op_ = transport - transport->pairing_adjoint();
             else
                 op_ = transport + std::make_shared<const FiberVectorFieldJacobian>(alpha, domain_, gradient_order);
@@ -1458,10 +1512,19 @@ private:
             if (!ea) return std::nullopt;
             cc.emplace_back(da_.get(), (*d_)(*ea));
         }
+        if (averaged_) {
+            const Expr* ex = detail::coefficient_expr(c, X_);
+            if (!ex) return std::nullopt;
+            cc.emplace_back(velocity_.get(), (*averaged_)(*ex));
+        }
         return cc;
     }
     void refresh() const
     {
+        if (averaged_ && X_->state() != velocity_seen_) {
+            averaged_->apply(*X_, *velocity_);
+            velocity_seen_ = X_->state();
+        }
         if (!d_) return;
         const PetscObjectState s = alpha_->state();
         if (s == seen_) return;
@@ -1469,12 +1532,13 @@ private:
         seen_ = s;
     }
 
-    const Form* alpha_;
+    const Form *X_, *alpha_;
     SpacePtr domain_, range_;
-    OpPtr op_;
+    OpPtr averaged_, op_; // averaged_: of the flux X on a mapped grid (averaged_velocity()), or null
+    std::unique_ptr<Form> velocity_;
     std::optional<DerivativeNode> d_;
     std::unique_ptr<Form> da_;
-    mutable PetscObjectState seen_ = -1;
+    mutable PetscObjectState seen_ = -1, velocity_seen_ = -1;
 };
 
 } // namespace
@@ -1536,9 +1600,14 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // L_X alpha = d i_X alpha + i_X d alpha (+ fiber term), as a composed
     // operator in alpha with X as a parameter.
     const Expr alpha = Expr::argument(space_, "alpha");
-    const Expr x = options_.advected_density
-                       ? (*std::make_shared<const AdvectedVelocity>(weight_, X, velocity_))(alpha)
-                       : Expr::parameter(U, "X");
+    Expr x = options_.advected_density
+                 ? (*std::make_shared<const AdvectedVelocity>(weight_, X, velocity_))(alpha)
+                 : Expr::parameter(U, "X");
+    // The values that the adjoint fiber term of fourth order pairs with the form.
+    Expr values;
+    if (options_.fiber == LieFiber::Adjoint && options_.gradient_order == 4) values = (*detail::cell_averages(x.space(), true))(x);
+    if (values) x = (*detail::cell_averages(x.space(), false))(values);
+    else if (const OpPtr averaged = averaged_velocity()) x = (*averaged)(x);
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
     // cells (cut_cell_closure.hpp), and primal-hosted ones read their cells in
     // the boundary (WallDerivative).
@@ -1593,7 +1662,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                 L = (*d)(limited_flux(x, alpha, rule((*ik)(x, alpha))));
             else
                 L = (*d)(rule((*ik)(x, alpha)));
-            if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, picard);
+            if (options_.fiber == LieFiber::Adjoint) adjoint = adjoint_fiber(x, alpha, space_, *ik, d, picard, values);
         }
         if (k < n) {
             const OpPtr d = derivative(space_);
@@ -1660,6 +1729,16 @@ bool limits_ratio(const LieOptions& o)
 }
 
 } // namespace
+
+OpPtr LieDerivative::averaged_velocity() const
+{
+    const SpacePtr& V = velocity().space_ptr();
+    if (options_.fiber == LieFiber::Adjoint && options_.gradient_order == 4)
+        return detail::cell_averages(V, false) * detail::cell_averages(V, true);
+    // Limited fluxes transport physical densities by X itself.
+    if (options_.mixing_ratio.active() || options_.flux_limiter || limits_cut_cells()) return nullptr;
+    return detail::averaged_velocity(V, *scheme_);
+}
 
 bool LieDerivative::limits_cut_cells() const
 {
@@ -1733,6 +1812,16 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
             throw TypeError("LieDerivative: the adjoint fiber term needs the velocity in the dual space " +
                             to_string(space->dual_space()->type()) + " of the form, not " +
                             to_string(X.space().type()));
+        if (options.gradient_order == 4) {
+            if (has_open_axis(*space))
+                throw TypeError("LieDerivative: the adjoint fiber term of fourth order needs a periodic grid");
+            auto grids = stag::axis_grids(space->manifold().geometry());
+            if (!grids) grids = stag::reference_axis_grids(space->manifold().geometry());
+            for (int a = 0; a < n; ++a)
+                if (!grids || (*grids)[static_cast<std::size_t>(a)].irregular() || (*grids)[static_cast<std::size_t>(a)].N < 3)
+                    throw TypeError("LieDerivative: the adjoint fiber term of fourth order needs a uniform structured grid with "
+                                    "at least 3 cells along each axis");
+        }
         if (has_open_axis(*space)) {
             if (space->cells().complex != Complex::Primal)
                 throw TypeError("LieDerivative: on a grid with a non-periodic axis the adjoint fiber term needs the "
@@ -2016,7 +2105,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative r
     }
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.gradient_order,
                                                           options_.mixing_ratio,
-                                                          options_.reference, dref_.get(), rule);
+                                                          options_.reference, dref_.get(), rule, averaged_velocity());
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }

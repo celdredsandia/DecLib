@@ -2,6 +2,7 @@
 #include <optional>
 
 #include "common.hpp"
+#include "mapped_common.hpp"
 #include "operator_contract.hpp"
 
 using namespace declib;
@@ -346,6 +347,52 @@ TEST(AdjointFiber, DoesNoWorkOnTheVelocity)
         }
 }
 
+TEST(AdjointFiber, OfFourthOrderDoesNoWorkOnTheValuesItPairs)
+{
+    // <L_u m, v> = 0 for v = u - d^2 u / 24 along every axis, which the integrals of m pair with to fourth order.
+    LieOptions o = adjoint_fiber();
+    o.gradient_order = 4;
+    for (int n = 1; n <= 3; ++n)
+        for (Reconstruction r : {Reconstruction::Centered, Reconstruction::WENO5}) {
+            const PetscInt N = n == 1 ? 16 : (n == 2 ? 8 : 6);
+            const auto s = scheme(r, UpwindSwitch::Sign, 0, 4);
+            const auto M = test::make_manifold(n, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+            const auto V = momentum_space(M);
+            const auto W = V->dual_space();
+            const auto U = test::smooth_velocity();
+            const Form u = W->from_function(test::vector_of(U, n), FieldKind::Components);
+            const Form v = W->from_function([&](std::span<const Real> x, std::span<Scalar> out) {
+                const Real h = Real(1) / static_cast<Real>(N);
+                for (int c = 0; c < n; ++c) out[c] = 0;
+                for (int q = 0; q < (n == 1 ? 3 : n == 2 ? 9 : 27); ++q) {
+                    const int at[3] = {q % 3 - 1, q / 3 % 3 - 1, q / 9 - 1};
+                    Real y[3] = {}, f[3] = {}, w = 1;
+                    for (int a = 0; a < n; ++a) y[a] = x[a] + at[a] * h, w *= at[a] ? -Real(1) / 24 : Real(13) / 12;
+                    U(std::span<const Real>(y, static_cast<std::size_t>(n)), f);
+                    for (int c = 0; c < n; ++c) out[c] += w * f[c];
+                }
+            }, FieldKind::Components);
+            const Form m = test::random_form(V);
+            const auto L = LieDerivative::create(u, V, s, o);
+            Form Lm = V->zeros();
+            L->apply(m, Lm);
+            const Real scale = Lm.norm_max() * u.norm_max();
+            EXPECT_LT(std::abs((*TopologicalPairing::create(V))(Lm, v)), 1e-12 * scale * std::pow(Real(N), n)) << n << "D " << L->name();
+            if (n == 3) continue;
+            test::check_nonlinear_contract(*L, m, std::to_string(n) + "D of fourth order");
+            test::check_linear_contract(L->vector_field_jacobian(m), std::to_string(n) + "D of fourth order, in the velocity");
+            if (r != Reconstruction::Centered) continue;
+            // Bilinear: the derivative in u applied to w is L_w m.
+            const Form w = test::random_form(W);
+            LieDerivative::create(w, V, s, o)->apply(m, Lm);
+            EXPECT_LT(test::diff_max((*L->vector_field_jacobian(m))(w), Lm), 1e-12 * (1 + Lm.norm_max())) << n << "D";
+        }
+    const auto box = test::make_manifold(2, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
+    const auto V = momentum_space(box);
+    const Form u = V->dual_space()->zeros();
+    EXPECT_THROW((void)LieDerivative::create(u, V, ExtrusionScheme::centered(), o), TypeError); // walls
+}
+
 TEST(AdjointFiber, DoesNoWorkOnOpenGridsWithoutData)
 {
     // Without exterior values of u and m, <L_u m, u> = 0 on an open box too;
@@ -428,10 +475,14 @@ TEST(AdjointFiber, ConvergesToTheLieDerivative)
     struct Case {
         std::shared_ptr<const ExtrusionScheme> s;
         Real min_rate;
+        int order = 2;
+        bool mapped = false;
     };
     const Case cases[] = {{ExtrusionScheme::centered(), 1.8},
                           {ExtrusionScheme::upwind(), 0.9},
-                          {scheme(Reconstruction::WENO3, UpwindSwitch::Tanh, 0.05), 1.8}};
+                          {scheme(Reconstruction::WENO3, UpwindSwitch::Tanh, 0.05), 1.8},
+                          {scheme(Reconstruction::WENO5, UpwindSwitch::Sign, 0, 4), 3.5, 4},
+                          {scheme(Reconstruction::WENO5, UpwindSwitch::Sign, 0, 4), 3.5, 4, true}};
     const FormFunction uf = [&](std::span<const Real> x, std::span<Scalar> o) {
         Real v[2];
         U(x.data(), v);
@@ -450,10 +501,19 @@ TEST(AdjointFiber, ConvergesToTheLieDerivative)
     for (int periodic = 1; periodic >= 0; --periodic)
         for (const auto& c : cases) {
             Real err[2], grad = 0;
+            if (c.order == 4 && !periodic) continue;
+            LieOptions adjoint = adjoint_fiber(), gradient;
+            adjoint.gradient_order = gradient.gradient_order = c.order;
             for (int r = 0; r < 2; ++r) {
-                const auto M = test::make_manifold(
-                    n, 32 << r, periodic, periodic ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal(),
-                    1, PETSC_COMM_WORLD, c.s->stencil_width() + 1);
+                const PetscInt N = 32 << r;
+                const test::mapped::Perturbed wavy{n};
+                const auto M =
+                    c.mapped ? test::mapped::analytic_manifold(
+                                   n, {true, true, true}, [&](auto& o) { o.map = wavy.map(), o.jacobian = wavy.jacobian(); },
+                                   {N, N, N}, GridMapping::straight_on_primal(), c.s->stencil_width() + 1)
+                             : test::make_manifold(
+                                   n, N, periodic, periodic ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal(),
+                                   1, PETSC_COMM_WORLD, c.s->stencil_width() + 1);
                 const auto V = momentum_space(M);
                 Form u = V->dual_space()->from_function(uf, FieldKind::Components);
                 Form m = V->from_function(mf, FieldKind::Components, {6});
@@ -463,9 +523,9 @@ TEST(AdjointFiber, ConvergesToTheLieDerivative)
                 }
                 const Form want = V->from_function(exact, FieldKind::Components, {6});
                 Form got = V->zeros(), g = V->zeros();
-                LieDerivative::create(u, V, c.s, adjoint_fiber())->apply(m, got);
+                LieDerivative::create(u, V, c.s, adjoint)->apply(m, got);
                 err[r] = test::diff_max(got, want) / want.norm_max();
-                LieDerivative::create(u, V, c.s)->apply(m, g);
+                LieDerivative::create(u, V, c.s, gradient)->apply(m, g);
                 grad = test::diff_max(g, want) / want.norm_max();
             }
             const Real rate = std::log2(err[0] / err[1]);
@@ -475,7 +535,7 @@ TEST(AdjointFiber, ConvergesToTheLieDerivative)
             // As accurate as the gradient fiber term. On the open box the
             // transport term of WENO3 is less accurate at the boundary (in
             // the maximum norm, with either fiber term), so only that is asked.
-            EXPECT_LT(err[1], 1.5 * grad) << c.s->name();
+            EXPECT_LT(err[1], (c.order == 4 ? 2 : 1.5) * grad) << c.s->name();
             if (periodic || c.s->is_linear_in_form())
                 EXPECT_GT(rate, c.min_rate) << c.s->name() << (periodic ? " periodic" : " open");
         }
