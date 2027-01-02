@@ -771,6 +771,17 @@ public:
     [[nodiscard]] OpPtr vector_field_jacobian(const Form& alpha) const;
 
     /**
+     * @brief The linear map from \f$X\f$ to the vector field that the interior products read, or null if that is
+     *        \f$X\f$ itself.
+     *
+     * A flux on a mapped grid with a velocity order of 4 or more is corrected for the variation of \f$\det J\f$ over its
+     * faces, and the adjoint fiber term of order 4 reads \f$X\f$ through averages over the cells. Exterior values pass
+     * unchanged. Code that chooses exterior values of \f$X\f$ so that the interpolated velocity has some property, such
+     * as no flow through a wall, must apply this map to \f$X\f$ first.
+     */
+    [[nodiscard]] OpPtr averaged_velocity() const;
+
+    /**
      * @brief vector_field_jacobian() with the derivative of a smooth upwind switch included or left out.
      *
      * SwitchDerivative::Held takes InteriorProduct::held_jacobian_left() for the interior products: applied to
@@ -814,8 +825,6 @@ private:
     // divergence of the limited fluxes
     // through the faces and the walls (WallFlux), and the forms it needs.
     [[nodiscard]] bool limits_cut_cells() const;
-    // The map from the flux X to the one that gives the interior products its velocity to fourth order, or null.
-    [[nodiscard]] OpPtr averaged_velocity() const;
     void prepare_cut_cells();
     [[nodiscard]] Expr limited_divergence(const Expr& x, const Expr& alpha, bool picard) const;
     void refresh_velocity() const;
