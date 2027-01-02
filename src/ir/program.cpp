@@ -420,6 +420,9 @@ Ref Program::read(int field, unsigned stratum, int component, Offset offset)
 void Program::compact(bool share_divisions, const std::vector<Step*>& also)
 {
     passes_.clear();
+    index_ = {}; // (Gigabytes of nodes are not copied with their index still there.)
+    indexed_ = 0;
+    pack_index_.clear();
     std::vector<Ref*> roots;
     const auto add = [&](Ref& r) {
         if (r >= 0) roots.push_back(&r);
@@ -489,6 +492,7 @@ void Program::compact(bool share_divisions, const std::vector<Step*>& also)
     for (std::size_t r = 0; r < quotients.size(); ++r)
         if (to[r] == 0 && shares(r)) ++quotients[static_cast<std::size_t>(nodes_[r].b)];
     std::vector<Node> kept;
+    kept.reserve(static_cast<std::size_t>(std::count_if(to.begin(), to.end(), [](Ref r) { return r == 0; })));
     std::unordered_map<Ref, Ref> reciprocals; // by denominator, both in `kept`
     const auto moved = [&](Ref r) { return r >= 0 ? to[static_cast<std::size_t>(r)] : r; };
     for (std::size_t r = 0; r < nodes_.size(); ++r) {
@@ -528,8 +532,14 @@ void Program::compact(bool share_divisions, const std::vector<Step*>& also)
     kept.shrink_to_fit();
     nodes_ = std::move(kept);
     for (Ref* r : roots) *r = moved(*r);
+}
+
+void Program::release_expressions()
+{
+    nodes_ = {};
     index_ = {};
     indexed_ = 0;
+    packs_ = {};
     pack_index_.clear();
 }
 

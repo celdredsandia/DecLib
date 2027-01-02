@@ -749,6 +749,7 @@ void take_statements(Program& p, Step& s, const NodeBuilder& b)
         s.locals = b.locals();
         s.stored = b.stored();
     }
+    s.clamps = b.clamps_at_walls();
     s.direction = b.direction();
     check_temporaries(p, s);
     bool exterior = false;

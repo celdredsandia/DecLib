@@ -158,9 +158,10 @@ add_mpi_gtest_suites(declib_tests PREFIX declib_tests RANKS 1 2 4 PREFLAGS ${_de
                      ENVIRONMENT "OMP_NUM_THREADS=1" "OMP_PROC_BIND=false" "PETSC_OPTIONS=-declib_kernels ${DECLIB_TEST_KERNELS} -declib_kernels_max_source ${DECLIB_TEST_KERNEL_SOURCE} -declib_kernels_index ${DECLIB_TEST_KERNEL_INDEX}"
                                  "DECLIB_KERNEL_CACHE=${CMAKE_CURRENT_BINARY_DIR}/kernel-cache"
                                  "DECLIB_KERNEL_FLAGS=${DECLIB_TEST_KERNEL_FLAGS}" "DECLIB_TEST_SWEEP=${DECLIB_TEST_SWEEP}" LABELS unit
-                     SHARDS Contract=92 SinglePass=8 FrozenExtrusion=21 AdaptiveOrder=4 Reconstructions=4 IR=3
+                     SHARDS Contract=130 SinglePass=8 FrozenExtrusion=33 AdaptiveOrder=4 Reconstructions=4 IR=3
                             InteriorProduct=6 Bvd=2 GraphDerivatives=4 LieDerivative=4 SlopeLimiters=7 Teno=2
-                            WellBalanced=15 ${_declib_rank_order})
+                            WellBalanced=15 BlockReferenceLimiters=5 BlockWeights=9 BlockLimiters=3
+                            ExactJacobiansBlocks=8 ${_declib_rank_order})
 
 # Operators are written as statements that run generated kernels: no source loops over field entries
 # by hand outside the allowlist cmake/host-loop-allowlist.txt, which states a reason for each file.

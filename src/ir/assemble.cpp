@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 
 #include <Kokkos_Core.hpp>
@@ -39,6 +41,13 @@ constexpr const char* tag_name = "declib::ir::GeneratedJacobian";
 // since (a sum that added another matrix's entries into it, say) keeps the
 // tag, but no longer the layout its values are set in.
 constexpr const char* state_name = "declib::ir::GeneratedJacobian::nonzero_state";
+
+// The largest row (ReadSets::size_apart()) whose entries are written one by one. Each is the shortest form of its
+// partial derivative, and a small fill is up to 30 % faster with them than with one sweep for the whole row, which
+// shares more. The rows of a limited order-5 reconstruction over blocks in 3D, with a thousand entries of 20,000 values
+// each, take gigabytes that way and are too long to compile. Rows without limiters stay below 20,000, those of
+// limited ones in 3D start at 600,000.
+constexpr std::size_t max_entries_apart = 100000;
 
 void compose_number(Mat A, const char* name, std::uintptr_t n)
 {
@@ -215,6 +224,191 @@ bool beyond_walls(const Program& p, Ref d, const Access& a)
     return (g.axes & guard_outside) != 0 && g.stratum == a.stratum && g.offset == a.offset;
 }
 
+// An entry of a matrix, for rows_read_their_ranks().
+struct EntryTerm {
+    unsigned stratum; // of the row
+    Access column;
+    Ref coefficient;
+};
+
+// Whether every rank holds, with its ghost layers, all cells that its rows read, along the axes with walls that several
+// ranks share. Coefficients written in terms of the inputs read through the values at other points (the covectors at the
+// faces around a cell), farther than any statement does: next to a wall such a read is often in a branch for another
+// class of point, but next to another rank it is taken. So this follows, for each position of the row along the axis,
+// the branches taken there: tables of small whole numbers (the wall classes) and guards are known. False, with the
+// reason in `why`, where a read is of a cell that the rank does not hold.
+bool rows_read_their_ranks(const Program& p, const std::vector<EntryTerm>& terms, std::string& why)
+{
+    if (terms.empty()) return true;
+    const DM dm = p.field(terms.front().column.field).dm;
+    const auto per = periodic_axes(dm);
+    const PetscInt* cells[3] = {nullptr, nullptr, nullptr};
+    PetscInt ranks[3] = {1, 1, 1}, dim = 0, size[3] = {1, 1, 1};
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &ranks[0], dim > 1 ? &ranks[1] : nullptr, dim > 2 ? &ranks[2] : nullptr));
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &cells[0], dim > 1 ? &cells[1] : nullptr, dim > 2 ? &cells[2] : nullptr));
+    DECLIB_PETSC(DMStagGetGlobalSizes(dm, &size[0], &size[1], &size[2]));
+    std::map<unsigned, std::vector<const EntryTerm*>> rows;
+    for (const auto& t : terms) rows[t.stratum].push_back(&t);
+    for (int ax = 0; ax < static_cast<int>(dim); ++ax) {
+        const auto ua = static_cast<std::size_t>(ax);
+        if (per[ua] || ranks[ax] == 1) continue;
+        const int n = static_cast<int>(size[ax]);
+        // The entry of a table at the point; none where it is not a small whole number.
+        const auto entry = [&](const TableAccess& a, int at) -> std::optional<Scalar> {
+            const Table& t = p.tables()[static_cast<std::size_t>(a.table)];
+            const int i = at + a.shift;
+            if (i < 0 || i >= t.count) return Scalar(0);
+            const Scalar v = t.values[static_cast<std::size_t>(i) * static_cast<std::size_t>(t.width) +
+                                      static_cast<std::size_t>(a.slot)];
+            if (std::abs(v) > Real(1 << 20) || Scalar(std::floor(PetscRealPart(v))) != v) return std::nullopt;
+            return v;
+        };
+        // The values that a Dot node sums, without those of weight zero (each class of point has a row of its own).
+        const auto summands = [&](const Node& dot, const std::function<void(Ref, Scalar)>& f) {
+            const DotRow& row = p.dots()[static_cast<std::size_t>(dot.index)];
+            const Table& t = p.tables()[static_cast<std::size_t>(row.table)];
+            const Node& list = p.node(dot.a);
+            for (int e = 0; e < list.count; ++e) {
+                const Scalar m = t.values[static_cast<std::size_t>(row.row) * static_cast<std::size_t>(t.width) +
+                                          static_cast<std::size_t>(e)];
+                if (m != Scalar(0)) f(list.list[e], m);
+            }
+        };
+        const auto cuts = [&](const GuardSpec& g) { // zero outside the domain along the axis
+            return ((g.axes >> ax) & 1u) && !(g.axes & (guard_owned | guard_ghosted | guard_outside));
+        };
+        for (const auto& [stratum, group] : rows) {
+            // What decides between branches along the axis, in the coefficients of these rows.
+            std::set<TableAccess> tables;
+            int farthest = 0; // offset of a guard
+            RefSet met;
+            const std::function<void(Ref)> collect = [&](Ref x) {
+                if (x < 0 || !met.insert(x)) return;
+                const Node& node = p.node(x);
+                if (node.op == Op::Table) {
+                    const TableAccess& a = p.table_accesses()[static_cast<std::size_t>(node.index)];
+                    if (p.tables()[static_cast<std::size_t>(a.table)].axis == ax) tables.insert(a);
+                }
+                if (node.op == Op::Guard)
+                    if (const GuardSpec& g = p.guards()[static_cast<std::size_t>(node.index)]; cuts(g))
+                        farthest = std::max(farthest, std::abs(g.offset[ua]) + 1);
+                for (Ref c : operands(node)) collect(c);
+            };
+            for (const EntryTerm* t : group) collect(t->coefficient);
+            // The reads that are taken: the offset along the axis, whether the cell extends along it, the ghost layers
+            // and the field.
+            using Taken = std::set<std::tuple<int, bool, int, int>>;
+            const auto taken_at = [&](int at) {
+                Taken taken;
+                std::vector<std::optional<Scalar>> values(p.nodes().size());
+                std::vector<char> state(p.nodes().size(), 0); // 1: its value was looked for, 2: its reads are in `taken`
+                const std::function<std::optional<Scalar>(Ref)> value = [&](Ref x) -> std::optional<Scalar> {
+                    const auto ux = static_cast<std::size_t>(x);
+                    if (state[ux]) return values[ux];
+                    const Node& node = p.node(x);
+                    std::optional<Scalar> v;
+                    switch (node.op) {
+                    case Op::Constant: v = node.value; break;
+                    case Op::Table: {
+                        const TableAccess& a = p.table_accesses()[static_cast<std::size_t>(node.index)];
+                        if (p.tables()[static_cast<std::size_t>(a.table)].axis == ax) v = entry(a, at);
+                        break;
+                    }
+                    case Op::Negate:
+                        if (v = value(node.a); v) v = -*v;
+                        break;
+                    case Op::Add:
+                    case Op::Subtract: {
+                        const auto l = value(node.a), r = value(node.b);
+                        if (l && r) v = node.op == Op::Add ? *l + *r : *l - *r;
+                        break;
+                    }
+                    case Op::Multiply: {
+                        const auto l = value(node.a), r = value(node.b);
+                        if ((l && *l == Scalar(0)) || (r && *r == Scalar(0))) v = Scalar(0);
+                        else if (l && r) v = *l * *r;
+                        break;
+                    }
+                    case Op::Divide:
+                        if (const auto l = value(node.a); l && *l == Scalar(0)) v = l;
+                        break;
+                    case Op::Select: {
+                        const auto c = value(node.index);
+                        const auto l = value(node.a), r = value(node.b);
+                        if (c) v = PetscRealPart(*c) >= 0 ? l : r;
+                        else if (l && r && *l == *r) v = l;
+                        break;
+                    }
+                    case Op::Guard: {
+                        const GuardSpec& g = p.guards()[static_cast<std::size_t>(node.index)];
+                        const int q = at + g.offset[ua];
+                        v = value(node.a);
+                        if (cuts(g) && (q < 0 || q > n - static_cast<int>((g.stratum >> ax) & 1u))) v = Scalar(0);
+                        break;
+                    }
+                    case Op::Dot: {
+                        Scalar sum(0);
+                        bool all = true;
+                        summands(node, [&](Ref c, Scalar m) {
+                            const auto e = value(c);
+                            if (e) sum += m * *e;
+                            else all = false;
+                        });
+                        if (all) v = sum;
+                        break;
+                    }
+                    default: break;
+                    }
+                    state[ux] = 1;
+                    values[ux] = v;
+                    return v;
+                };
+                const auto record = [&](const Access& a) {
+                    taken.emplace(a.offset[ua], ((a.stratum >> ax) & 1u) != 0, stencil_width(p.field(a.field)), a.field);
+                };
+                const std::function<void(Ref)> walk = [&](Ref x) {
+                    if (value(x) || state[static_cast<std::size_t>(x)] == 2) return;
+                    state[static_cast<std::size_t>(x)] = 2;
+                    const Node& node = p.node(x);
+                    if (node.op == Op::Read) record(p.accesses()[static_cast<std::size_t>(node.index)]);
+                    if (node.op == Op::Select)
+                        if (const auto c = value(node.index)) return walk(PetscRealPart(*c) >= 0 ? node.a : node.b);
+                    if (node.op == Op::Dot) return summands(node, [&](Ref c, Scalar) { walk(c); });
+                    for (Ref c : operands(node))
+                        if (c >= 0) walk(c);
+                };
+                for (const EntryTerm* t : group) {
+                    if (const auto v = value(t->coefficient); v && *v == Scalar(0)) continue;
+                    record(t->column);
+                    walk(t->coefficient);
+                }
+                return taken;
+            };
+            std::map<std::vector<Scalar>, Taken> known; // the same for the points where these agree
+            PetscInt first = 0; // cell of rank r
+            for (PetscInt r = 0; r < ranks[ax]; first += cells[ax][r], ++r) {
+                const int lo = static_cast<int>(first), hi = static_cast<int>(first + cells[ax][r]);
+                const bool plane = r + 1 == ranks[ax] && !((stratum >> ax) & 1u); // the last rank owns the wall too
+                for (int at = lo; at < hi + (plane ? 1 : 0); ++at) {
+                    std::vector<Scalar> key{Scalar(std::min(at, farthest)), Scalar(std::min(n - at, farthest))};
+                    for (const auto& a : tables) key.push_back(entry(a, at).value_or(Scalar(0.5)));
+                    auto it = known.find(key);
+                    if (it == known.end()) it = known.emplace(std::move(key), taken_at(at)).first;
+                    for (const auto& [offset, extends, w, field] : it->second) {
+                        const int q = at + offset;
+                        if (q < 0 || q > n - (extends ? 1 : 0) || (q >= lo - w && q < hi + w)) continue;
+                        why = "a row next to another rank reads " + p.field(field).name + " " + std::to_string(std::abs(offset)) +
+                              " cells away along axis " + std::to_string(ax) + ", its stencil width is " + std::to_string(w);
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 long generated_assemblies() { return generated.load(); }
@@ -307,25 +501,41 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
     // derivative as the coefficient.
     std::vector<FillRow> rows;
     std::vector<Statement> coefs;
+    std::vector<EntryTerm> entries;
+    const bool clamps = std::any_of(p.steps().begin(), p.steps().end(), [](const Step& s) { return s.clamps; });
+    std::map<unsigned, RefMemo> clamped; // by the stratum of the row
     for (const auto& [sc, e] : value) {
         FillRow r;
         r.stratum = sc.first;
         r.component = sc.second;
         // Exterior values are data, not columns of the matrix.
-        const ReadSets sets(p, e, [&](const Access& a) { return a.field == xf && !a.exterior; });
-        for (std::size_t q = 0; q < sets.reads().size(); ++q) {
-            const Access& a = sets.reads()[q];
-            const Ref d = sets.partial(p, q);
-            if (d < 0 || beyond_walls(p, d, a)) continue;
+        std::map<Access, Ref> partials;
+        const auto wanted = [&](const Access& a) { return a.field == xf && !a.exterior; };
+        const ReadSets sets(p, e, wanted);
+        if (sets.size_apart() > max_entries_apart)
+            partials = gradient(p, e, p.constant(1), wanted);
+        else
+            for (std::size_t q = 0; q < sets.reads().size(); ++q)
+                if (const Ref d = sets.partial(p, q); d >= 0) partials.emplace(sets.reads()[q], d);
+        for (const auto& [a, partial] : partials) {
+            Ref d = partial;
+            if (beyond_walls(p, d, a)) continue;
+            // From the row's point, a stencil of another wall class reaches farther than from the temporaries' points.
+            if (clamps) {
+                entries.push_back(EntryTerm{r.stratum, a, d});
+                d = clamped_at_walls(p, d, r.stratum, &clamped[r.stratum]);
+            }
             r.terms.push_back(FillTerm{a, d});
             coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, d});
             // The column too: inlined exterior values may read farther than the statements they are read by.
-            if (exterior)
-                coefs.push_back(Statement{yf, r.stratum, r.component, Region{}, p.read(a.field, a.stratum, a.component, a.offset)});
+            if (!exterior) continue;
+            const Ref column = p.read(a.field, a.stratum, a.component, a.offset);
+            coefs.push_back(Statement{yf, r.stratum, r.component, Region{},
+                                      clamps ? clamped_at_walls(p, column, r.stratum, &clamped[r.stratum]) : column});
         }
         rows.push_back(std::move(r));
     }
-    if (!reads_fit(p, coefs, why)) return nullptr;
+    if (!reads_fit(p, coefs, why) || !rows_read_their_ranks(p, entries, why)) return nullptr;
     DM ydm = Y.dm, xdm = X.dm;
     const SpacePtr yspace = Y.space; // (adding a field moves Y and X)
     p.clear_steps();
@@ -358,6 +568,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
         }
     } else {
         add_entry_steps(p);
+        p.compact(); // the partial derivatives leave most of the nodes unused
         J->host_ = std::make_shared<const Program>(std::move(p));
     }
     const Program& fill = kernels ? J->cp_->program : *J->host_;
@@ -400,6 +611,7 @@ std::shared_ptr<const GeneratedJacobian> GeneratedJacobian::build_fields(Program
                     }
                 }
     }
+    if (kernels) J->cp_->release_expressions();
     return J;
 }
 

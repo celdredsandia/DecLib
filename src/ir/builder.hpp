@@ -114,6 +114,12 @@ public:
     void set_keeps_partials(bool k) { keeps_partials_ = k; }
     [[nodiscard]] bool keeps_partials() const noexcept { return keeps_partials_; }
 
+    // Whether the statements are written to be transposed: a value that many reads go into and that a few others are
+    // functions of is a temporary then, at its point, for the adjoint to store its derivative in. Evaluated, such a
+    // value costs a store, a load and a kernel of its own in the source.
+    void set_for_adjoint(bool a) { for_adjoint_ = a; }
+    [[nodiscard]] bool for_adjoint() const noexcept { return for_adjoint_; }
+
     // The reads beyond the ghost layers at a wall are in branches that are not taken there, since the lowering
     // picks its stencil by the distance to the walls: they may be clamped (clamped_at_walls()), in the node's
     // derivatives too.
@@ -187,6 +193,7 @@ private:
     bool stored_ = false;
     int direction_ = -1;
     bool keeps_partials_ = false;
+    bool for_adjoint_ = false;
     bool clamps_ = false;
     std::string why_;
 };

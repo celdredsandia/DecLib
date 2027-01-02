@@ -1607,13 +1607,28 @@ std::vector<std::pair<std::string, ExtrusionOptions>> block_extrusions()
     return s;
 }
 
+// How the rules on blocks are written: the least-squares fits go axis by axis, the sums along the axes other than the
+// face's as temporaries that the faces share; the indicators of the wider blocks and the limited slopes are rows of
+// matrix tables (the loop node).
+void expect_block_form(const ComposedOperator& G, int n, Reconstruction r, const std::string& name)
+{
+    const ir::Program p = ir::lower(G);
+    const bool one_value = r == Reconstruction::Upwind, slopes = r == Reconstruction::Limited;
+    if (n > 1 && !one_value && !slopes)
+        EXPECT_TRUE(std::any_of(p.fields().begin(), p.fields().end(),
+                                [](const ir::Field& f) { return f.what.find("over the blocks along") != std::string::npos; }))
+            << name;
+    const bool narrow = r == Reconstruction::Centered || r == Reconstruction::WENO3;
+    if (!one_value && !narrow) EXPECT_NE(p.print().find("dot(T"), std::string::npos) << name;
+}
+
 } // namespace
 
 TEST(IR, BlockExtrusionsMatchTheNodeByNodeEvaluation)
 {
-    // i_X alpha on block stencils: the least-squares maps and indicator
-    // matrices of the blocks as matrix tables that Dot nodes read over Packs
-    // of the densities (the loop node), the multi-resolution and
+    // i_X alpha on block stencils: the least-squares fits axis by axis, the
+    // indicator matrices of the blocks as matrix tables that Dot nodes read
+    // over Packs of the coefficients (the loop node), the multi-resolution and
     // directional weights as expressions, the upwind side a selection.
     for (int n = 1; n <= 3; ++n)
         for (const auto& [name, o] : block_extrusions()) {
@@ -1645,8 +1660,7 @@ TEST(IR, BlockExtrusionsMatchTheNodeByNodeEvaluation)
             const auto G = ComposedOperator::create(outs, args, "extrusions");
             std::vector<const Form*> x{&X};
             for (const auto& f : forms) x.push_back(&f);
-            if (name != "block upwind") // the upwind density alone without product axes
-                EXPECT_NE(ir::lower(*G).print().find("dot(T"), std::string::npos) << name;
+            expect_block_form(*G, n, o.reconstruction, name);
             expect_equivalent(G, x, 0, std::to_string(n) + "D, " + name);
         }
 }
@@ -1727,7 +1741,7 @@ TEST(IR, LimitedBlockExtrusionsMatchTheNodeByNodeEvaluation)
                 c.r.form ? InteriorProduct::create(XS, VV, scheme, c.r) : InteriorProduct::create(XS, VV, scheme);
             const Expr x = Expr::argument(XS, "X"), y = Expr::argument(VV, "a");
             const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "limited blocks");
-            EXPECT_NE(ir::lower(*G).print().find("dot(T"), std::string::npos) << c.name;
+            expect_block_form(*G, n, c.o.reconstruction, c.name);
             expect_equivalent(G, {&X, c.one_form ? &a1 : c.positive ? &pa : &a}, 0, std::to_string(n) + "D, " + c.name);
         }
     }
@@ -1885,7 +1899,7 @@ TEST(IR, BlockMixingRatioExtrusionsMatchTheNodeByNodeEvaluation)
                                        : InteriorProduct::create(XS, V, scheme, m);
             const Expr x = Expr::argument(XS, "X"), y = Expr::argument(V, "a");
             const auto G = ComposedOperator::create({(*I)(x, y)}, {x, y}, "block mixing");
-            EXPECT_NE(ir::lower(*G).print().find("dot(T"), std::string::npos) << c.name;
+            expect_block_form(*G, n, c.o.reconstruction, c.name);
             expect_equivalent(G, {&X, &a}, 0, std::to_string(n) + "D, " + c.name);
         }
     }

@@ -12,20 +12,16 @@
 
 namespace declib::detail {
 
-class InteriorKernel;
-
 // What the frozen extrusion node of an interior product can be differentiated in (see
 // InteriorProduct::frozen_extrusion()).
 struct FrozenExtrusionTraits {
     bool reads_side = true;     // E depends on s (not the centered reconstruction)
     bool reads_weights = true;  // E depends on omega (a nonlinear reconstruction)
-    bool side_piecewise = false; // zero is the active-branch derivative in s (the sign switch)
-    bool side_exact = false;     // the derivative in s of a smooth switch (by the statements)
-    // With the sign switch: the clip of a face bound's product correction reads the side velocities of s, a
-    // piecewise-smooth derivative, not zero.
+    // The derivative in s: exact (a smooth switch), or that of the active branch: zero, since the sign switch only
+    // picks a side, but for the clip of a limiter's product correction, which reads the side velocities.
+    bool side_exact = false;
     bool side_clip = false;
-    bool weights_exact = false;  // the derivative of the weights is exact
-    bool weights_piecewise = false; // ... or of the active branch
+    bool weights_exact = false; // the derivative in omega is exact, not that of the active branch
     // Bit i: Linearization::Approximate keeps the derivative in linear input 2 + i (the side and the weights
     // are always frozen there). frozen_apply() keeps only the operand of the operator it lowers.
     unsigned approximate_linear = 3u;
@@ -36,18 +32,12 @@ struct FrozenExtrusionTraits {
     bool affine = false;
 };
 
-NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
-                              FrozenExtrusionPart part, FrozenExtrusionTraits traits);
+// The node E(s, omega; w, beta), with the carrier of a mixing ratio as input 4. `limiter`: what limits its face values,
+// for the name (or "").
+NaryPtr make_frozen_extrusion(const InteriorProduct& ip, FrozenExtrusionPart part, FrozenExtrusionTraits traits,
+                              const char* limiter);
 
-// The frozen extrusion E(s, omega; w, beta; rho) of an interior product with a limiter whose derivatives come from
-// InteriorKernel::apply_limited_derivative() (InteriorProduct::frozen_extrusion()): a mixing ratio, the carrier rho
-// as input 4 (`carrier` true), or a face bound on block stencils (four inputs). FrozenExtrusionTraits::side_piecewise
-// (the sign switch) gives the derivative in s, weights_piecewise those in omega and rho, approximate_linear as for
-// make_frozen_extrusion().
-NaryPtr make_limited_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
-                               FrozenExtrusionPart part, FrozenExtrusionTraits traits, bool carrier);
-
-// The node E of make_frozen_extrusion() or make_limited_extrusion() with FrozenExtrusionTraits::approximate_linear set to `mask`.
+// The node E of make_frozen_extrusion() with FrozenExtrusionTraits::approximate_linear set to `mask`.
 NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask);
 
 // A linear operator T with coefficients it holds by reference that frozen_apply() can replace by a

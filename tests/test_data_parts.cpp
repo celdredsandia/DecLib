@@ -399,16 +399,44 @@ TEST(DataParts, NaturalValuesAreAffine)
     }
 }
 
+namespace {
+
+// An interior product that keeps to itself that its derivatives carry exterior values: a node that reads data and has
+// no derivative in them.
+class WithoutDataDerivatives final : public BilinearOperator {
+public:
+    explicit WithoutDataDerivatives(std::shared_ptr<const InteriorProduct> ip) : ip_(std::move(ip)) {}
+    const SpacePtr& left() const noexcept override { return ip_->left(); }
+    const SpacePtr& right() const noexcept override { return ip_->right(); }
+    const SpacePtr& range() const noexcept override { return ip_->range(); }
+    void apply(const Form& X, const Form& a, Form& y) const override { ip_->apply(X, a, y); }
+    bool is_linear_in_left() const noexcept override { return false; }
+    bool is_linear_in_right() const noexcept override { return false; }
+    bool has_exact_jacobian_right() const noexcept override { return ip_->has_exact_jacobian_right(); }
+    OpPtr exact_jacobian_right(const Form& X, const Form& a) const override { return ip_->exact_jacobian_right(X, a); }
+    bool has_approximate_jacobian_right() const noexcept override { return true; }
+    OpPtr approximate_jacobian_right(const Form& X, const Form& a) const override
+    {
+        return ip_->approximate_jacobian_right(X, a);
+    }
+    bool reads_data(int s) const noexcept override { return ip_->reads_data(s); }
+    std::string name() const override { return "wrapped " + ip_->name(); }
+
+private:
+    std::shared_ptr<const InteriorProduct> ip_;
+};
+
+} // namespace
+
 TEST(DataParts, ReadersWithoutDataDerivativesAreRefused)
 {
-    // An interior product on block stencils reads the exterior values of its form and has no derivative in
-    // them: the exact derivative in e is refused, naming the node; the approximate one freezes the data.
+    // An operator that reads the exterior values of its form and has no derivative in them: the exact derivative in e is refused, naming the node; the approximate one freezes the data.
     const auto M = test::make_manifold(2, 8, false, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
     const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
     ExtrusionScheme::Options o;
     test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
-    o.stencil = ExtrusionStencil::Block;
-    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+    const auto ip = std::make_shared<const WithoutDataDerivatives>(
+        InteriorProduct::create(XS, V, ExtrusionScheme::create(o)));
     ASSERT_FALSE(ip->has_data_derivative(1));
     const Form Xf = test::random_form(XS);
     const Expr X = Expr::parameter(Xf, "X");
@@ -1096,15 +1124,16 @@ TEST(DataParts, BoundedZeroFormsTakeInflowData)
             }
 }
 
-TEST(DataParts, TransportWithoutDataDerivativesIsRefused)
+TEST(DataParts, BlocksTakeInflowData)
 {
-    // Block stencils next to walls keep the derivatives in owned values: a graph that differentiates through the
-    // inflow data throws, and Linearization::Approximate freezes them.
+    // i_X alpha on block stencils next to walls, alone, with a mixing ratio and with a face bound, with the exterior
+    // values of alpha a leaf: the blocks upstream of the walls read them, and so do the derivatives (of the active
+    // branch) and their transposes.
     const auto M = open_grid(2, GridMapping::twisted_on_primal());
     const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
     const Form X = positive(XS, 0.1), rho = positive(V, 0.3);
     ExtrusionScheme::Options o;
-    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-6", o);
+    test::apply_recon_spec("weno:5:jiang_shu:eps=1e-2", o);
     o.stencil = ExtrusionStencil::Block;
     ExtrusionScheme::Options ob = o;
     ob.bound = FaceBound::Positive;
@@ -1114,12 +1143,12 @@ TEST(DataParts, TransportWithoutDataDerivativesIsRefused)
         InteriorProduct::create(XS, V, ExtrusionScheme::create(ob))};
     for (const auto& ip : ips) {
         SCOPED_TRACE(ip->name());
-        EXPECT_FALSE(ip->has_data_derivative(0));
-        EXPECT_FALSE(ip->has_data_derivative(1));
+        EXPECT_TRUE(ip->has_data_derivative(0));
+        EXPECT_TRUE(ip->has_data_derivative(1));
         const Expr x = Expr::argument(V, "x"), e = Expr::argument(V, "e");
         const Expr y = (*ip)(Expr::parameter(X, "X"), with_exterior_values(x, e));
-        const Expr d = Expr::argument(V, "d");
-        EXPECT_THROW((void)tangent(y, {{e, d}}, Linearization::Piecewise), TypeError);
-        EXPECT_NO_THROW((void)tangent(y, {{e, d}}, Linearization::Approximate));
+        const Form px = positive(V, 0.4, false), pe = positive(V, 0.7);
+        const Form vx = test::random_form(V), ve = with_exterior(V, 0.2);
+        check_leaves(y, {x, e}, {&px, &pe}, {&vx, &ve}, Linearization::Piecewise, false, true, 1e-5);
     }
 }

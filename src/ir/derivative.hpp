@@ -39,6 +39,9 @@ public:
     const std::vector<Access>& reads() const { return reads_; }
     // The partial derivative of r in reads()[q] (-1 if it is zero).
     Ref partial(Program& p, std::size_t q) const;
+    // The number of values that partial() differentiates for all the reads together: a value counts once for each read
+    // that it depends on.
+    [[nodiscard]] std::size_t size_apart() const;
 
 private:
     Ref root_;
@@ -172,16 +175,18 @@ std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statemen
 // The same with the points p + m checked on the grid of `guard_field`, and
 // the partials times the cotangent as temporaries on its space (GatherLocals):
 // for the statements of a step's temporaries (Step::locals), whose
-// cotangent is the adjoint of the temporary.
+// cotangent is the adjoint of the temporary. With `sum_exterior` what adds to the exterior values goes to
+// Region::Kind::ExteriorBoundary also where every read of them is at the point: it can then be added to other parts of
+// the covector there.
 std::vector<Statement> adjoint_statements(Program& p, const std::vector<Statement>& forward, int wrt, int out,
                                           const std::function<Ref(const Statement&, const Offset&)>& cot,
                                           int guard_field, GatherLocals* locals, bool outside = false,
-                                          bool* folded = nullptr);
+                                          bool* folded = nullptr, bool sum_exterior = false);
 
 // For a step that stores its temporaries (Step::stored): the partials in `locals` without the cotangent `cot` they are
-// multiplied by, which the statements `gathered` multiply them by instead, at the point they read them at. The partials
-// then depend on the state alone, and stay in storage from one application at it to the next. Temporaries that others
-// read, or that read the cotangent beside the point or adjoints of other temporaries, keep it.
+// multiplied by, which the statements `gathered` and the other temporaries multiply them by instead, at the point they
+// read them at. The partials then depend on the state alone, and stay in storage from one application at it to the next.
+// Temporaries that read the cotangent beside the point or adjoints of other temporaries keep it.
 void take_out_cotangent(Program& p, int cot, std::vector<Statement>& locals, std::vector<Statement>& gathered);
 
 // The same for a term of a reduction that is linear in the cotangent (the adjoint of a sum over the grid that the node's

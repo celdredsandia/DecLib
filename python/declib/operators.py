@@ -2447,8 +2447,7 @@ class InteriorProduct(BilinearOperator):
         differentiation of the reconstruction, on block stencils of the weights in the indicators, the
         epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
         derivative of the active branch for the piecewise-smooth rules (also the block limiters, face bounds
-        and mixing ratios, with a ``carrier`` or ``volume``). Raises ``TypeError`` for bounded ratio
-        references and face bounds with a reference on block stencils of a grid with walls. With a reference
+        and mixing ratios, with a ``carrier`` or ``volume``). With a reference
         it is the derivative at the deviation. Follows later changes to
         ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
@@ -2511,7 +2510,7 @@ class InteriorProduct(BilinearOperator):
 
         True for bilinear schemes, and for smooth upwind switches without a face bound or limited ratio
         (``carrier``, ``volume``): ``piecewise_jacobian_left`` then holds the derivative of the switch at
-        every target of the product correction. Not on block stencils of a grid with a non-periodic axis. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
+        every target of the product correction. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
         """
         return self._impl.has_exact_jacobian_left()
 

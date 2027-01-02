@@ -238,7 +238,7 @@ TEST(ZeroFormBounds, NamesAndOptions)
     EXPECT_NO_THROW(LieDerivative::create(X, T, mono));
     EXPECT_NO_THROW(InteriorProduct::create(g.X, T, mono, ReferenceState{&ref}));
     EXPECT_THROW(InteriorProduct::create(g.X, T, smooth, ReferenceState{&ref}), TypeError);
-    // Next to walls the block kernel takes centered reference faces of order 2 below degree n.
+    // Next to walls blocks take the reference faces of every order too.
     const Grid w = box(2, 8, false, false);
     const auto D = w.M->space(1, Orientation::Straight);
     const Form slopes = test::random_form(D);
@@ -246,7 +246,7 @@ TEST(ZeroFormBounds, NamesAndOptions)
     fourth.face_order = 4;
     EXPECT_NO_THROW(InteriorProduct::create(w.X, D, mono, fourth));
     EXPECT_NO_THROW(InteriorProduct::create(w.X, D, scheme(Reconstruction::WENO5, FaceBound::Monotone, St::Block), ReferenceState{&slopes}));
-    EXPECT_THROW(InteriorProduct::create(w.X, D, scheme(Reconstruction::WENO5, FaceBound::Monotone, St::Block), fourth), TypeError);
+    EXPECT_NO_THROW(InteriorProduct::create(w.X, D, scheme(Reconstruction::WENO5, FaceBound::Monotone, St::Block), fourth));
 }
 
 TEST(ZeroFormBounds, EulerStagesKeepTheRangeOfTheNeighbours)

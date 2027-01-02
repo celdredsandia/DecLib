@@ -269,13 +269,13 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_TRUE(smooth->has_second_derivative(3, 0));
     EXPECT_TRUE(smooth->has_second_derivative(0, 0));
     EXPECT_TRUE(smooth->has_second_derivative(0, 1));
-    // On blocks where they have statements (away from walls).
+    // On blocks too, away from walls and next to them.
     const auto P = setups(2)[4];
     so.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(P.XS, P.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
               Q::Exact);
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
-              Q::Approximate);
+              Q::Exact);
     // Second order: every pair, with the second derivative of the weights in (omega, omega).
     const auto up = InteriorProduct::create(S.XS, S.V, scheme("upwind"))->frozen_extrusion();
     for (int s = 0; s < 4; ++s)
@@ -297,7 +297,7 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_EQ(bounded->differentiability(1), Q::Piecewise);
     for (int s = 0; s < 4; ++s)
         for (int t = 0; t < 4; ++t) EXPECT_TRUE(bounded->has_second_derivative(s, t)) << s << t;
-    // With a smooth switch too, on pencils and on blocks away from walls (the limiter's node, with four inputs).
+    // With a smooth switch too, on pencils and on blocks (the limiter's node, with four inputs).
     bo.upwind_switch = UpwindSwitch::Tanh;
     bo.switch_width = 0.3;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
@@ -306,7 +306,7 @@ TEST(FrozenExtrusion, Qualities)
     EXPECT_EQ(InteriorProduct::create(P.XS, P.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
               Q::Piecewise);
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion()->differentiability(0),
-              Q::Approximate);
+              Q::Piecewise);
     bo.upwind_switch = UpwindSwitch::Sign;
     const auto block = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(bo))->frozen_extrusion();
     EXPECT_EQ(block->num_inputs(), 4);
@@ -944,7 +944,7 @@ TEST(FrozenExtrusion, DomainMeanEpsilonOfEveryRuleAndDegree)
     o.stencil = ExtrusionStencil::Block;
     const auto ipb = InteriorProduct::create(M->space(1, Orientation::Twisted), M->space(2, Orientation::Twisted),
                                              ExtrusionScheme::create(o));
-    EXPECT_EQ(ipb->differentiability(1), Q::Approximate) << "blocks next to walls";
+    EXPECT_EQ(ipb->differentiability(1), Q::Exact) << "blocks next to walls";
 }
 
 TEST(FrozenExtrusion, FrozenApplyLowersToTheNode)
@@ -1337,10 +1337,13 @@ TEST(FrozenExtrusion, FrozenApplyKeepsTheClipsInTheVelocity)
 
 TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
 {
-    // Rows of the derivatives of the transposes can read further than the ghost layers: these have no generated
-    // matrix, and are assembled by coloring in ExtrusionStatements::pattern(). The pattern exists for every pair of
-    // inputs, holds a bounded number of columns per row whatever the grid, and no entry lies outside it.
+    // Rows of the derivatives of the transposes can read further than the ghost layers. Where the rank does not hold
+    // such a cell (next to another rank, or across a periodic axis) these have no generated matrix, and are assembled by
+    // coloring in ExtrusionStatements::pattern(); one rank holds all cells between walls. The pattern exists for every
+    // pair of inputs, holds a bounded number of columns per row whatever the grid, and no entry lies outside it.
     using Psi = detail::ExtrusionStatements;
+    PetscMPIInt ranks = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &ranks);
     for (const auto& [n, periodic] : {std::pair{1, true}, std::pair{1, false}, std::pair{2, true}, std::pair{2, false}}) {
         const bool line = n == 1;
         const auto M = test::make_manifold(n, line ? 48 : 12, periodic, GridMapping::straight_on_primal(), 1,
@@ -1376,6 +1379,7 @@ TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
             EXPECT_TRUE(detail::acts_as(*D, A));
             Mat G = psi->assemble(out, in, at, {}, MATAIJ);
             by_coloring += !G;
+            if (G) EXPECT_TRUE(detail::acts_as(*D, G));
             MatDestroy(&G);
             MatDestroy(&A);
             MatDestroy(&C);
@@ -1390,90 +1394,116 @@ TEST(FrozenExtrusion, WideDerivativesAssembleInTheirPattern)
         check(Tv, {&X, &a, &b, &y}, v, Psi::W, 2, Psi::Beta);
         check(Tf, {&X, &a, &w, &y}, f, Psi::Beta, 1, Psi::Weights);
         check(Tf, {&X, &a, &w, &y}, f, Psi::Beta, 2, Psi::W);
-        EXPECT_GT(by_coloring, 0);
+        if (periodic || ranks > 1) EXPECT_GT(by_coloring, 0);
+        else EXPECT_EQ(by_coloring, 0);
     }
-}
-
-TEST(FrozenExtrusion, BlockLimiters)
-{
-    // A face bound and a mixing ratio (with and without the carrier's face bound) on block, directional and
-    // sector stencils with the sign switch: the node's derivatives of the active branch in every input and every
-    // second derivative, for the value and both transposes, at velocity orders 2 and 4 (the product correction
-    // and its clips); the interior product's Jacobians and second derivatives through the node. Forms on the
-    // primal complex (no limiter on cut cells), periodic and bounded; directional and sector stencils in 2D,
-    // 3D on one periodic block grid.
-    enum Kind { Bound, Mixing, MixingBound };
-    auto cells = [](int n, ExtrusionStencil st) -> PetscInt {
-        if (n == 1) return 24;
-        if (n == 2) return st == ExtrusionStencil::Block ? 10 : 12;
-        return 6;
-    };
-    const ExtrusionStencil stencils[] = {ExtrusionStencil::Block, ExtrusionStencil::Directional,
-                                         ExtrusionStencil::Sector};
-    for (int n = 1; n <= 3; ++n)
-        for (bool periodic : {true, false})
-            for (ExtrusionStencil st : stencils) {
-                if (st != ExtrusionStencil::Block && n != 2) continue;
-                if (n == 3 && !periodic) continue;
-                for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:3:jiang_shu:eps=1e-2"})
-                    for (int vo : {2, 4})
-                        for (Kind kind : {Bound, Mixing, MixingBound}) {
-                            if (n == 3 && (vo != 4 || std::string(spec) != "weno:5:jiang_shu:eps=1e-2")) continue;
-                            if (st != ExtrusionStencil::Block && std::string(spec) != "weno:3:jiang_shu:eps=1e-2")
-                                continue;
-                            DECLIB_SWEEP_COMBINATION();
-                            ExtrusionScheme::Options o;
-                            test::apply_recon_spec(spec, o);
-                            o.stencil = st;
-                            o.bound = kind == Mixing ? FaceBound::None : FaceBound::Positive;
-                            o.bound_kappa = 1.2;
-                            o.velocity_order = vo;
-                            const auto sch = ExtrusionScheme::create(o);
-                            const auto M = test::make_manifold(n, cells(n, st), periodic,
-                                                               GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD,
-                                                               sch->stencil_width());
-                            ::Setup S;
-                            S.M = M;
-                            S.XS = M->space(n - 1, Orientation::Twisted);
-                            S.V = M->space(n, Orientation::Twisted);
-                            const bool mix = kind != Bound;
-                            const Form rho = carrier_form(S.V);
-                            const auto ip = mix ? InteriorProduct::create(S.XS, S.V, sch, MixingRatio{&rho, 0, 1})
-                                                : InteriorProduct::create(S.XS, S.V, sch);
-                            const std::string what =
-                                std::to_string(n) + "D " + (periodic ? "periodic " : "bounded ") + spec +
-                                (st == ExtrusionStencil::Block         ? " block"
-                                 : st == ExtrusionStencil::Directional ? " directional"
-                                                                       : " sector") +
-                                " velocity order " + std::to_string(vo) +
-                                (kind == Bound ? " face bound" : kind == Mixing ? " mixing ratio" : " bounded mixing ratio");
-                            SCOPED_TRACE(what);
-                            const Form X = slow_velocity(S.XS), w = slow_velocity(S.XS);
-                            const Form a = mix ? tracer_form(S.V) : step_form(S.V);
-                            const Form b = mix ? tracer_form(S.V, 0.37) : step_form(S.V);
-                            {
-                                ExtrusionScheme::Options ou = o;
-                                ou.bound = FaceBound::None;
-                                const Form fl = (*ip)(X, a),
-                                           fu = (*InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ou)))(X, a);
-                                EXPECT_GT(rel(fl, fu), 1e-5) << "the limiter does not act";
-                            }
-                            check_limited(S, *ip, mix ? &rho : nullptr, X, w, a, b, what, n == 3 ? 1e-8 : 1e-6);
-                            // The clips read the side (velocity order 4 beyond 1D).
-                            if (vo == 4 && n > 1) {
-                                const auto E = ip->frozen_extrusion();
-                                std::vector<const Form*> x = {&X, &a, &w, &b};
-                                if (mix) x.push_back(&rho);
-                                const Form d = (*E->piecewise_derivative(0, x))(test::random_form(S.XS));
-                                EXPECT_GT(d.norm_max(), 0) << "the clip does not read the side";
-                            }
-                        }
-            }
 }
 
 namespace {
 constexpr const char* w5 = "weno:5:jiang_shu:eps=1e-2";
 constexpr const char* w3 = "weno:3:jiang_shu:eps=1e-2";
+
+// A face bound and a mixing ratio (with and without the carrier's face bound) on block, directional and
+// sector stencils with the sign switch: the node's derivatives of the active branch in every input and every
+// second derivative, for the value and both transposes, at the velocity orders 2 and 4 (the product correction
+// and its clips); the interior product's Jacobians and second derivatives through the node. Forms on the
+// primal complex (no limiter on cut cells).
+void check_block_limiters(int n, bool periodic, ExtrusionStencil st, const std::vector<const char*>& specs,
+                          const std::vector<int>& velocity_orders = {2, 4})
+{
+    enum Kind { Bound, Mixing, MixingBound };
+    const PetscInt cells = n == 1 ? 24 : n == 3 ? 6 : st == ExtrusionStencil::Block ? 10 : 12;
+    for (const char* spec : specs)
+        for (int vo : velocity_orders)
+            for (Kind kind : {Bound, Mixing, MixingBound}) {
+                DECLIB_SWEEP_COMBINATION();
+                ExtrusionScheme::Options o;
+                test::apply_recon_spec(spec, o);
+                o.stencil = st;
+                o.bound = kind == Mixing ? FaceBound::None : FaceBound::Positive;
+                o.bound_kappa = 1.2;
+                o.velocity_order = vo;
+                const auto sch = ExtrusionScheme::create(o);
+                const auto M = test::make_manifold(n, cells, periodic,
+                                                   GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD,
+                                                   sch->stencil_width());
+                ::Setup S;
+                S.M = M;
+                S.XS = M->space(n - 1, Orientation::Twisted);
+                S.V = M->space(n, Orientation::Twisted);
+                const bool mix = kind != Bound;
+                const Form rho = carrier_form(S.V);
+                const auto ip = mix ? InteriorProduct::create(S.XS, S.V, sch, MixingRatio{&rho, 0, 1})
+                                    : InteriorProduct::create(S.XS, S.V, sch);
+                const std::string what =
+                    std::to_string(n) + "D " + (periodic ? "periodic " : "bounded ") + spec +
+                    (st == ExtrusionStencil::Block         ? " block"
+                     : st == ExtrusionStencil::Directional ? " directional"
+                                                           : " sector") +
+                    " velocity order " + std::to_string(vo) +
+                    (kind == Bound ? " face bound" : kind == Mixing ? " mixing ratio" : " bounded mixing ratio");
+                SCOPED_TRACE(what);
+                const Form X = slow_velocity(S.XS), w = slow_velocity(S.XS);
+                const Form a = mix ? tracer_form(S.V) : step_form(S.V);
+                const Form b = mix ? tracer_form(S.V, 0.37) : step_form(S.V);
+                {
+                    ExtrusionScheme::Options ou = o;
+                    ou.bound = FaceBound::None;
+                    const Form fl = (*ip)(X, a),
+                               fu = (*InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(ou)))(X, a);
+                    EXPECT_GT(rel(fl, fu), 1e-5) << "the limiter does not act";
+                }
+                check_limited(S, *ip, mix ? &rho : nullptr, X, w, a, b, what, n == 3 ? 1e-8 : 1e-6);
+                // The clips read the side (velocity order 4 beyond 1D).
+                if (vo == 4 && n > 1) {
+                    const auto E = ip->frozen_extrusion();
+                    std::vector<const Form*> x = {&X, &a, &w, &b};
+                    if (mix) x.push_back(&rho);
+                    const Form d = (*E->piecewise_derivative(0, x))(test::random_form(S.XS));
+                    EXPECT_GT(d.norm_max(), 0) << "the clip does not read the side";
+                }
+            }
+}
+} // namespace
+
+// The sweeps next to walls compile the most kernels, up to an hour as one test with a cold kernel cache.
+TEST(FrozenExtrusion, BlockLimiters1D)
+{
+    for (bool periodic : {true, false}) check_block_limiters(1, periodic, ExtrusionStencil::Block, {w5, w3});
+}
+TEST(FrozenExtrusion, BlockLimiters2D) { check_block_limiters(2, true, ExtrusionStencil::Block, {w5, w3}); }
+TEST(FrozenExtrusion, BlockLimitersAtWalls) { check_block_limiters(2, false, ExtrusionStencil::Block, {w5}, {2}); }
+TEST(FrozenExtrusion, BlockLimitersAtWallsWithClips)
+{
+    check_block_limiters(2, false, ExtrusionStencil::Block, {w5}, {4});
+}
+TEST(FrozenExtrusion, BlockLimitersOfOrder3AtWalls)
+{
+    check_block_limiters(2, false, ExtrusionStencil::Block, {w3}, {2});
+}
+TEST(FrozenExtrusion, BlockLimitersOfOrder3AtWallsWithClips)
+{
+    check_block_limiters(2, false, ExtrusionStencil::Block, {w3}, {4});
+}
+TEST(FrozenExtrusion, DirectionalLimiters) { check_block_limiters(2, true, ExtrusionStencil::Directional, {w3}); }
+TEST(FrozenExtrusion, DirectionalLimitersAtWalls)
+{
+    check_block_limiters(2, false, ExtrusionStencil::Directional, {w3}, {2});
+}
+TEST(FrozenExtrusion, DirectionalLimitersAtWallsWithClips)
+{
+    check_block_limiters(2, false, ExtrusionStencil::Directional, {w3}, {4});
+}
+TEST(FrozenExtrusion, SectorLimiters) { check_block_limiters(2, true, ExtrusionStencil::Sector, {w3}); }
+TEST(FrozenExtrusion, SectorLimitersAtWalls) { check_block_limiters(2, false, ExtrusionStencil::Sector, {w3}, {2}); }
+TEST(FrozenExtrusion, SectorLimitersAtWallsWithClips)
+{
+    check_block_limiters(2, false, ExtrusionStencil::Sector, {w3}, {4});
+}
+// On one periodic grid, with the highest orders.
+TEST(FrozenExtrusion, BlockLimiters3D) { check_block_limiters(3, true, ExtrusionStencil::Block, {w5}, {4}); }
+
+namespace {
 using St = ExtrusionStencil;
 using Near = RatioNeighbourhood;
 

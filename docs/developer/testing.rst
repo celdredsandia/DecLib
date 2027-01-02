@@ -18,9 +18,9 @@ entry on 1, 2 and 4 MPI ranks, ``declib_tests_np<N>/<Suite>`` (labels
 ``build/tests/suites/``. ``tests/cmake/MpiGTestSuites.cmake`` lists the
 suites after every link of ``declib_tests`` (``--gtest_list_tests``) and
 writes the entries, so a new suite needs no CMake change. The longest
-suites are split into GoogleTest shards (``SHARDS Contract=92 ...`` in
+suites are split into GoogleTest shards (``SHARDS Contract=130 ...`` in
 ``tests/CMakeLists.txt``): ``Contract`` becomes
-``declib_tests_np<N>/Contract/1of92`` to ``92of92``, each running every 92nd
+``declib_tests_np<N>/Contract/1of130`` to ``130of130``, each running every 130th
 test of the suite, so one test each (``GTEST_TOTAL_SHARDS``, ``GTEST_SHARD_INDEX``). Shard a
 suite there when one of its entries runs for many minutes. ``ctest -L np4``
 runs one rank count, ``ctest -R '/HodgeStar$'`` one suite on every rank
@@ -1576,7 +1576,7 @@ cores, so entries running side by side would share them.
    the same derivatives in :math:`\omega` where an output reads several such
    epsilons (1-forms in 2D) and where the rule branches (the MP clip, and MP5
    and PPM next to walls, whose fallback reads the epsilon),
-   and the block stencils next to walls that keep it fixed; the same on block, directional and sector stencils
+   and the block stencils next to walls; the same on block, directional and sector stencils
    (WENO3 and WENO5 with Jiang-Shu weights on every stencil; on the
    multi-resolution blocks also the smooth and sharp TENO cutoffs and the
    Barth-Jespersen block limiter; not the Z weights, whose
@@ -1713,8 +1713,8 @@ cores, so entries running side by side would share them.
    forms), with the dot test of its transpose; directions with
    natural data summed over two paths; ``with_exterior_values`` with the
    data as a leaf; ``with_natural_values`` as an affine node; the
-   ``TypeError`` (exact) and frozen data (approximate) when an interior
-   product on block stencils next to walls reads data that depend on a leaf; and ``constrained_residual``
+   ``TypeError`` (exact) and frozen data (approximate) when an operator
+   without derivatives in its data reads data that depend on a leaf; and ``constrained_residual``
    against the residual of ``NonlinearSolver`` (zero at its solution, equal
    at constrained iterates, ``x - g`` off the constraint, adjoint in the
    essential data) with ``essential_data``. Every degree hosted on the dual
@@ -1741,7 +1741,8 @@ cores, so entries running side by side would share them.
    bound (the active branch), the Lie derivatives of the forms of lower
    degree on both complexes (:math:`i_X d` with the trace of the inflow
    data on the cut cells; upwind, WENO5), the bounds of 0-forms with their
-   inflow data, and the ``TypeError`` of block stencils next to walls.
+   inflow data, and the block stencils next to walls (alone, with a mixing
+   ratio and with a face bound).
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1864,9 +1865,7 @@ cores, so entries running side by side would share them.
    type errors; Newton with ``JacobianMode::Piecewise`` on backward Euler
    steps of WENO5-Z and limited advection in 1D and 2D (the Picard solution,
    fewer steps than Picard for WENO5-Z, a direct solve whose Jacobian
-   changes its sparsity between steps taking the GMRES steps, the refusal of
-   WENO-JS with the MP clip on blocks next to walls, whose domain-mean
-   epsilon is held fixed); and refills that change a matrix's
+   changes its sparsity between steps taking the GMRES steps); and refills that change a matrix's
    sparsity (flipped upwind sides): products equal to fresh assemblies, for
    AIJ and Kokkos matrices, and repeated direct linear solves (redundant LU)
    that stay exact.
@@ -2544,7 +2543,8 @@ compiled in the build's kernel cache. The tests compile kernels with ``-O0``
 (``DECLIB_TEST_KERNEL_OPTIMIZATION``): their grids are small, and it takes a
 third of the time of ``-O1`` and up to a tenth of the library's ``-O3``. The
 longest sources, derivatives of 3D reconstructions with smooth switches, have
-17 MB. The tests would run what has more than 20 MB
+17 MB; of WENO5 on 3D blocks at walls, the kernel that fills the matrix has
+9 to 12 MB and the transposed Jacobian 46 MB. The tests run what has more than 20 MB
 (``DECLIB_TEST_KERNEL_SOURCE``, the PETSc option
 ``-declib_kernels_max_source``) with the host evaluator, which reads the same
 statements. The full sweeps with no kernels restored take about 40

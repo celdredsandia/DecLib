@@ -245,8 +245,7 @@ What is lowered
   MP clip and THINC-BVD, blocks), upwind switch and epsilon, the face
   bounds (:cpp:enum:`declib::FaceBound`), mixing ratios
   (:cpp:struct:`declib::MixingRatio`) and reference states
-  (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids,
-  except the block, directional and sector stencils on grids with walls;
+  (:cpp:struct:`declib::ReferenceState`), at walls and on curvilinear grids;
   see `Extrusions`_.
 
 - A form scaled by a scalar of forms (``ScalarExpr * Expr``): pairs, inner
@@ -278,15 +277,15 @@ version 7) read them from ``DeclibArgs::tables``, copied once to the memory
 of the default execution space when the program is compiled.
 
 A *matrix table* (``Program::add_matrix()``) holds rows of coefficients
-that do not depend on the point: the least-squares maps and smoothness
-indicator matrices of the block reconstructions. The loop node reads it:
+that do not depend on the point: the smoothness indicator matrices and the
+limited slopes of the block reconstructions. The loop node reads it:
 ``Program::pack()`` makes one node of a list of values (a ``Pack``, not a
 scalar itself), and ``Program::dot(T, r, pack)`` is
 :math:`\sum_q T_{rq} v_q` (a ``Dot``). A generated kernel writes the pack
 as a local array and the dot as a loop over the table's row
-(``declib_dot``, emitted only in programs with matrix tables), so a block
-of 125 cells and its 35 coefficients are a few dozen nodes and loops rather
-than thousands of products. A dot folds where it can: over constants it is
+(``declib_dot``, emitted only in programs with matrix tables), so the 35
+coefficients of a block in 3D and their indicator are a few dozen nodes and
+loops rather than thousands of products. A dot folds where it can: over constants it is
 a constant, over a single value that is not a constant ``w x + c``, so
 that the unit-seed tangents of the gather-form adjoints and of assembly
 fold to the table's coefficients. Its tangent is the dot of the tangents;
@@ -636,12 +635,30 @@ layers where no branch does at a rank's edge; the statements are then marked
 the loads below it clamp their index to the local array, and the value of a
 clamped load is never used.
 
-One family keeps its hand-written kernel: block, directional and sector
-stencils on grids with walls or cut cells. Every class of a face has a
-least-squares fit of its own, over up to hundreds of cells, and the classes
-multiply over the axes, so the statement would be the size of the tables the
-kernel looks up. :cpp:class:`declib::InteriorProduct` runs the kernel there,
-with the derivatives listed in :doc:`../user-guide/differentiation`.
+Block, directional and sector stencils fit a polynomial of total degree
+:math:`2L` to the :math:`(2L + 1)^n` cells of a block, and every shift of the
+block at a wall has a fit of its own: as rows of weights over the block these
+would be tables of hundreds of numbers per class, and the classes multiply
+over the axes. The least-squares fit factors, though. In polynomials
+orthonormal over the :math:`2L + 1` cells of each axis (``AxisFit``) the
+coefficient of a product is the sum over the block of the densities times the
+polynomials along the axes, so the sums go one axis after the other:
+
+.. math::
+
+   S_i(j) = \sum_{q} P^{s(j_x)}_i(q)\, v(j + (s - L + q) e_x), \qquad
+   u_{ik} = \sum_{r} P^{s_y}_k(r)\, S_i(j_C + (s_y - L + r) e_y) ,
+
+for a face normal to :math:`y`. The sums along the axes other than the
+reconstruction's are temporaries on the cells of the form, whose statements
+branch on the shift :math:`s` of one axis only; the last sum is in the face's
+statement, where the shift is a constant of its class. The cell of the block
+that the polynomial must match exactly adds
+:math:`\varphi(C)\,(v_C - u(C)) / |\varphi(C)|^2`, with :math:`\varphi(C)` the
+products at that cell, and tables along the axes take the coefficients to
+monomials, on which the smoothness indicators are quadratic forms. The exterior
+values upstream of a wall have sums too, kept on the cells inside the domain
+that lie a ghost width further in.
 
 Regions at walls
 ----------------
@@ -1842,8 +1859,28 @@ Adjoints in gather form
    the transpose of a mixing ratio's Jacobian with block bounds and
    velocities of order 4 in 3D drops from 32,000 operations to 16,000 on a
    periodic grid and from 859,000 to 474,000 between walls.
-   Its second derivative has 1.1 million in passes. Expanded partials are
-   counted before they are written out, and beyond four million operations
+   Its second derivative has 1.1 million in passes. The covectors of the
+   node's temporaries can be stored as well, one pass after the partials in
+   the reads of each: otherwise the partials of a temporary's own reads take
+   its covector in at every point, and that gathers the partials of all
+   statements around the point again. This is used where it saves another
+   quarter of the operations, counted away from the walls, and the reads
+   fit. The transpose of the Jacobian of WENO5 on blocks between walls,
+   whose sums over the cells along one axis are temporaries that ten faces
+   read, drops from 94 to 26 ms at a new state on 64 x 64 cells.
+   Where the covectors written out in the cotangent take more than two
+   million operations, which no kernel holds, only this form is built, and
+   the others only if its reads do not fit: for the exact Jacobian of WENO5
+   on blocks in 3D between walls the generator then goes through 6 million
+   operations instead of 39 million, and takes 1.5 GB instead of 3.7 GB.
+   The coefficients and values of the candidates of a block rule are
+   temporaries at the faces for the same reason, where a rule is written
+   to be transposed (``NodeBuilder::for_adjoint()``): a face then stores its
+   derivatives in those few numbers, not in each sum that they read, up to
+   1,120 per face for the sectors of WENO5 with a limiter and a reference
+   state. Expanded partials are
+   counted before they are written out, and beyond 300,000 operations for
+   an adjoint through temporaries, four million otherwise,
    they are not: the passes are used where they fit. The same holds for the
    gather's own terms, the partials written out at every point they are read
    from (``GatherLocals::max_expanded``): for block stencils between walls
@@ -1914,7 +1951,13 @@ from the statements instead (``ir::GeneratedJacobian`` in
 2. Each distinct read :math:`a = x_{\tau,d}(p + o)` of the argument is a
    column of the row :math:`(\sigma, c, p)`; its coefficient is the tangent
    of the expression with the direction one at that read and zero at the
-   others (``ir::tangent``). Reads that land on the same column at a point
+   others (``ir::tangent``). Where a row has so many columns that writing
+   their coefficients one by one would take over 100,000 operations (a limited
+   reconstruction over blocks in 3D has about a thousand), all of them come from one reverse sweep
+   (``ir::gradient``), which shares what they have in common: for WENO5 with
+   bounds over the block of a cell, next to walls in 3D, 12 MB of source
+   instead of more than 20 MB, and a fifth of the memory to write it. Small
+   rows keep their tangents, whose fill is up to 30 % faster. Reads that land on the same column at a point
    (a periodic axis shorter than the stencil) are summed by the assembly.
    The program records the rows and their columns as its *matrix*
    (``Program::set_fill``), printed after the steps::
@@ -1928,8 +1971,16 @@ from the statements instead (``ir::GeneratedJacobian`` in
 3. A generated kernel ``declib_fill`` evaluates the coefficients of every
    point of the owned part and writes them in place, the columns of a row
    next to each other, with the operations of the inlined expressions in
-   the order of the scalar DAG. Coefficients whose reads leave the ghost
-   layers keep the block on the products.
+   the order of the scalar DAG. Once the kernel is there, the block frees the
+   expressions, and so does an operator that runs its own statements
+   (``CompiledProgram::release_expressions()``). Coefficients whose reads leave the ghost
+   layers keep the block on the products. Between walls, a read that is
+   far only in a branch for another distance to the wall does not count.
+   Next to another rank the branch is taken, so the build follows the
+   branches at the rows of every rank; where one of them reads a cell that
+   its rank does not hold, the block keeps the products (or the coloring)
+   on every rank. The generated path can therefore depend on the number of
+   ranks; the matrix does not.
 4. The global row and column indices of the entries are computed once on
    the host from the ownership ranges (periodic axes wrap; a column outside
    a non-periodic domain gets index -1, which PETSc drops), and the matrix

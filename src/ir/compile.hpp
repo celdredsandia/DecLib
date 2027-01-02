@@ -93,6 +93,10 @@ public:
         int output = -1;
         Step step;
         Field out;
+        // Its own stored temporaries: it may write exterior values or outside cells that the step joined with the
+        // others leaves out, and then stores more.
+        std::vector<StoredPass> passes;
+        std::vector<DeclibStep> partials; // their kernels, by pass
     };
     std::map<int, Separate> separate; // by step
     bool steps_tried = false;
@@ -118,6 +122,11 @@ public:
 
     // Fills same_reduction (after `lowered`).
     void share_reductions();
+
+    // Frees the expressions of `program`, hundreds of megabytes for a second derivative in 3D: for an owner that runs
+    // the group or fill kernels it has and nothing else. Afterwards the program does not print and the host evaluator
+    // does not run it, and there are no kernels of single steps.
+    void release_expressions();
 
     // Whether evaluation runs group kernels.
     [[nodiscard]] bool grouped() const { return !group_kernel.empty() && group_kernel.front() != nullptr; }
@@ -151,8 +160,11 @@ private:
     // Temporaries that nothing they are computed from has changed for since
     // they were stored stay as they are (Revision): the partials of a
     // transpose applied again at one state. value_of: as for revision().
-    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of) const;
+    // alone: for the kernel of the step by itself, where that differs.
+    void store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs, const FormOf& value_of,
+                           const Separate* alone = nullptr) const;
     mutable std::map<int, std::unique_ptr<Form>> stored_;
+    mutable std::map<int, std::unique_ptr<Form>> stored_alone_; // those of the steps in `separate`
 
     // Computes the reductions of step s (its inputs: the forms `inputs`, by
     // field) into `scalars`: the reduce kernel on each rank, then a
@@ -173,6 +185,8 @@ private:
         bool calls = false; // a PointFunction too, which may depend on anything: no two revisions are equal
     };
     Reads reads_of(const std::vector<Statement>& statements) const;
+    Reads reads_of(const Step& s, const Reduction& r) const;
+    Reads reads_of(const Step& s) const; // what its statements and reductions are computed from
     // The revision of `reads`, given the forms `inputs` of an evaluation. A
     // field that an earlier step computes counts as what it is computed from
     // where value_of gives the forms of the graph's nodes (evaluation
@@ -180,6 +194,7 @@ private:
     Revision revision(const Reads& reads, const std::vector<std::pair<int, const Form*>>& inputs,
                       const FormOf& value_of) const;
     mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> stored_at_;  // by step and pass
+    mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> stored_alone_at_; // those of `separate`
     mutable std::map<std::pair<int, std::size_t>, std::pair<Reads, Revision>> reduced_at_; // by step and reduction
     mutable std::uint64_t launch_with_calls_ = 0;
     mutable std::map<int, Reads> step_reads_;                                              // by step

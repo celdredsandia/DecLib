@@ -512,6 +512,9 @@ struct Step {
     // Of a stored derivative: the field of its direction, which changes from one application at a state to the next
     // (-1: none). The temporaries that do not depend on it stay in storage between these (stored_passes()).
     int direction = -1;
+    // The statements read beyond the ghost layers next to walls only (NodeBuilder::set_clamps_at_walls()): what is
+    // derived from their expanded values, a matrix, may clamp its reads as well.
+    bool clamps = false;
 };
 
 // The value that the kernels compute for term t of reduction r of step s (Reduction::stored_terms).
@@ -708,6 +711,9 @@ public:
     // The passes of step s's stored temporaries (stored_passes(), group.hpp), found once and dropped with any change
     // of the steps.
     const std::vector<StoredPass>& passes_of(int s) const;
+    // Frees the nodes. The fields, the accesses, and the points and regions of the statements and of passes_of() stay;
+    // what remains names no value (CompiledProgram::release_expressions()).
+    void release_expressions();
 
     // ---- schedule overrides, by graph node (Schedule::Auto when not set)
     void set_schedule(int node, Schedule s)

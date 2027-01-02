@@ -823,6 +823,46 @@ CompiledProgram::Reads CompiledProgram::reads_of(const std::vector<Statement>& s
     return r;
 }
 
+CompiledProgram::Reads CompiledProgram::reads_of(const Step& s, const Reduction& r) const
+{
+    std::vector<Statement> values = r.terms;
+    for (std::size_t t = 0; t < values.size(); ++t) values[t].value = term_value(s, r, t);
+    return reads_of(values);
+}
+
+CompiledProgram::Reads CompiledProgram::reads_of(const Step& s) const
+{
+    std::vector<Statement> all = s.statements;
+    all.insert(all.end(), s.locals.begin(), s.locals.end());
+    for (const auto& q : s.reductions) all.insert(all.end(), q.terms.begin(), q.terms.end());
+    Reads r = reads_of(all);
+    for (const auto& q : s.reductions) {
+        r.scalars.erase(q.scalar);
+        if (q.op == Reduce::Component) r.fields.insert(q.field);
+    }
+    std::erase_if(r.fields, [&](int g) { return program.field(g).node <= -2; });
+    return r;
+}
+
+void CompiledProgram::release_expressions()
+{
+    for (std::size_t i = 0; i < program.steps().size(); ++i) {
+        const Step& st = program.steps()[i];
+        const int s = static_cast<int>(i);
+        if (!st.lowered) continue;
+        step_reads_.try_emplace(s, reads_of(st));
+        for (std::size_t ri = 0; ri < st.reductions.size(); ++ri)
+            if (st.reductions[ri].op != Reduce::Component)
+                reduced_at_.try_emplace({s, ri}, reads_of(st, st.reductions[ri]), Revision{});
+        if (!st.stored) continue;
+        const auto& passes = program.passes_of(s);
+        for (std::size_t q = 0; q < passes.size(); ++q)
+            stored_at_.try_emplace({s, q}, reads_of(passes[q].statements), Revision{});
+    }
+    steps_tried = true; // ensure_step_kernels() has nothing left to write them from
+    program.release_expressions();
+}
+
 CompiledProgram::Revision CompiledProgram::revision(const Reads& reads,
                                                     const std::vector<std::pair<int, const Form*>>& inputs,
                                                     const FormOf& value_of) const
@@ -858,18 +898,7 @@ CompiledProgram::Revision CompiledProgram::revision(const Reads& reads,
             if (s >= 0 && program.steps()[static_cast<std::size_t>(s)].lowered) {
                 // Computed by an earlier step: what its statements and reductions read.
                 const auto [it, fresh] = step_reads_.try_emplace(s);
-                if (fresh) {
-                    const Step& st = program.steps()[static_cast<std::size_t>(s)];
-                    std::vector<Statement> all = st.statements;
-                    all.insert(all.end(), st.locals.begin(), st.locals.end());
-                    for (const auto& q : st.reductions) all.insert(all.end(), q.terms.begin(), q.terms.end());
-                    it->second = reads_of(all);
-                    for (const auto& q : st.reductions) {
-                        it->second.scalars.erase(q.scalar);
-                        if (q.op == Reduce::Component) it->second.fields.insert(q.field);
-                    }
-                    std::erase_if(it->second.fields, [&](int g) { return program.field(g).node <= -2; });
-                }
+                if (fresh) it->second = reads_of(program.steps()[static_cast<std::size_t>(s)]);
                 visit(it->second);
                 continue;
             }
@@ -916,12 +945,9 @@ void CompiledProgram::reduce(int s, const std::vector<std::pair<int, const Form*
             v = a[r.index];
             DECLIB_PETSC(VecRestoreArrayRead(x->local_vec(), &a));
         } else {
-            auto& [reads, at] = reduced_at_[{s, ri}];
-            if (at.empty()) {
-                std::vector<Statement> values = r.terms;
-                for (std::size_t t = 0; t < values.size(); ++t) values[t].value = term_value(st, r, t);
-                reads = reads_of(values);
-            }
+            const auto [kept, fresh] = reduced_at_.try_emplace({s, ri});
+            auto& [reads, at] = kept->second;
+            if (fresh) reads = reads_of(st, r);
             Revision now = revision(reads, inputs, value_of);
             if (now == at) continue; // `scalars` has it
             at = std::move(now);
@@ -976,15 +1002,16 @@ void CompiledProgram::share_reductions()
 }
 
 void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const Form*>>& inputs,
-                                        const FormOf& value_of) const
+                                        const FormOf& value_of, const Separate* alone) const
 {
-    const Step& st = program.steps()[static_cast<std::size_t>(s)];
+    const Step& st = alone ? alone->step : program.steps()[static_cast<std::size_t>(s)];
     if (!st.stored) return;
-    const auto& passes = program.passes_of(s);
-    const auto& kernels = partials_kernel[static_cast<std::size_t>(s)];
+    const auto& passes = alone ? alone->passes : program.passes_of(s);
+    const auto& kernels = alone ? alone->partials : partials_kernel[static_cast<std::size_t>(s)];
+    auto& storage = alone ? stored_alone_ : stored_;
     // The temporaries that serve only exterior values or outside cells are left out when the output keeps none:
     // launch() then leaves out the statements that read them.
-    const Field& out = program.field(st.output);
+    const Field& out = alone ? alone->out : program.field(st.output);
     const auto input_of = [&](int f) { return form_among(program, inputs, f); };
     const unsigned kept = StoredPass::Owned |
                           (out.written_outside && keeps_data_part(out, input_of) ? StoredPass::Outside : 0u) |
@@ -1001,15 +1028,16 @@ void CompiledProgram::store_temporaries(int s, std::vector<std::pair<int, const 
             sts.push_back(&t);
             if (std::find_if(outs.begin(), outs.end(), [&](const auto& o) { return o.first == t.field; }) != outs.end())
                 continue;
-            auto& form = stored_[t.field];
+            auto& form = storage[t.field];
             if (!form) {
                 form = std::make_unique<Form>(program.field(t.field).space);
                 DECLIB_PETSC(VecZeroEntries(form->global_vec())); // the kernels leave out zeros away from walls
             }
             outs.emplace_back(t.field, form.get());
         }
-        auto& [reads, at] = stored_at_[{s, q}];
-        if (at.empty()) reads = reads_of(passes[q].statements);
+        const auto [entry, fresh] = (alone ? stored_alone_at_ : stored_at_).try_emplace({s, q});
+        auto& [reads, at] = entry->second;
+        if (fresh) reads = reads_of(passes[q].statements);
         if (Revision now = revision(reads, inputs, value_of); now != at) {
             launch(fn, inputs, outs, sts);
             at = std::move(now);
@@ -1031,7 +1059,7 @@ bool CompiledProgram::run(int node, const std::vector<const Form*>& x, Form& y) 
     std::vector<const Statement*> sts;
     for (const auto& t : st.statements) sts.push_back(&t);
     reduce(s, inputs, nullptr, false);
-    store_temporaries(s, inputs, nullptr);
+    store_temporaries(s, inputs, nullptr, alone);
     reduce(s, inputs, nullptr, true);
     launch(kernel[static_cast<std::size_t>(s)], inputs, {{st.output, &y}}, sts, nullptr, nullptr, nullptr, 0, alone);
     return true;
@@ -1434,7 +1462,7 @@ std::shared_ptr<CompiledProgram> compile(Program p, MPI_Comm comm)
     const bool moved = gather_calls(p);
     auto separate = join_member_data(p);
     auto cp = std::make_shared<CompiledProgram>(std::move(p));
-    for (auto& [s, x] : separate) cp->separate[s] = {x.first.output, std::move(x.first), std::move(x.second)};
+    for (auto& [s, x] : separate) cp->separate[s] = {x.first.output, std::move(x.first), std::move(x.second), {}, {}};
     const Program& prog = cp->program;
     const std::size_t nsteps = prog.steps().size();
     cp->comm = comm;
@@ -1534,17 +1562,25 @@ void CompiledProgram::ensure_step_kernels()
     if (!any) return;
     // Each step by itself, as the node's operator gives it.
     std::map<int, Separate> joined;
-    const auto exchange = [&](std::map<int, Separate>& to) {
-        for (auto& [s, x] : to) {
-            const auto i = static_cast<std::size_t>(s);
-            joined[s] = {x.output, program.steps()[i], program.field(x.output)};
-            program.replace_step(i, x.step, x.out);
-        }
-    };
-    exchange(separate);
+    for (const auto& [s, x] : separate) {
+        const auto i = static_cast<std::size_t>(s);
+        joined[s] = {x.output, program.steps()[i], program.field(x.output), {}, std::move(partials_kernel[i])};
+        partials_kernel[i].clear();
+        program.replace_step(i, x.step, x.out);
+    }
     const Obtained o = obtain_kernels(*this, EmitPart::Steps, comm);
-    const std::map<int, Separate> back = joined;
-    for (const auto& [s, x] : back) program.replace_step(static_cast<std::size_t>(s), x.step, x.out);
+    for (auto& [s, x] : separate) {
+        if (x.step.stored) x.passes = program.passes_of(s);
+        // While the expressions are there (release_expressions()).
+        for (std::size_t q = 0; q < x.passes.size(); ++q)
+            stored_alone_at_.try_emplace({s, q}, reads_of(x.passes[q].statements), Revision{});
+        x.partials = std::move(partials_kernel[static_cast<std::size_t>(s)]);
+    }
+    for (auto& [s, x] : joined) {
+        const auto i = static_cast<std::size_t>(s);
+        partials_kernel[i] = std::move(x.partials);
+        program.replace_step(i, std::move(x.step), std::move(x.out));
+    }
     step_origin = o.origin;
     step_message = o.message;
     step_seconds = o.seconds;

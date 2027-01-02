@@ -8,7 +8,7 @@ Asked by Chris on 2026-12-29: "make a plan for tackling the remaining DecLib
 and gemina pieces. Can we inline the eos and face value calculations so that
 they run on GPU?"
 
-**Status: decided; step 1 of section H is done.** Chris approved the plan on 2026-12-29 and took
+**Status: decided; steps 1, 5, 6 and 8 of section H are done.** Chris approved the plan on 2026-12-29 and took
 the suggested answer to every question; section G records them. The order of
 work is section H.
 
@@ -42,7 +42,7 @@ test keeps exact:
 
 | Piece | File | Lines | Runs | Section |
 |---|---|---|---|---|
-| Block, directional and sector stencils at walls and cut cells | `src/stag/interior.cpp` | 42 | hand-written loops, some in Kokkos, some on the host | C |
+| Block, directional and sector stencils at walls | `src/stag/interior.cpp` | none left (42) | statements | C |
 | Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | none left (14) | statements | D |
 | Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | none left (17) | statements | D |
 | TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | none left (25) | statements | D |
@@ -67,7 +67,7 @@ GEMINA-DEC has no hand-written loop in its models. It has:
 | Reductions per fiber component, masks and cell measures of the statistics | `src/discrete/form_measures.cpp` (4 lines) | P7 |
 | Cell widths of mapped grids, values that depend on one axis | `src/discrete/dec_context.cpp` (3), `form_values.cpp` (1) | none yet |
 
-The hand-written loops of both libraries over a whole grid are therefore the
+The hand-written loops of both libraries over a whole grid were therefore the
 block stencils at walls and GEMINA-DEC's set-up and statistics. Everything else on the lists touches boundary entries,
 or is a matter of where a function's code lives.
 
@@ -216,6 +216,59 @@ Done when the 42 lines are gone, `Contract` passes with every kernel compiled,
 and the wall loops take at most 1.2 times what the hand-written ones take.
 Where a block rule at walls stays slower, the plan records by how much.
 
+**Done, in another way than the tables above.** The least-squares fit of total
+degree 2L on a block of (2L + 1)^n cells factors into polynomials orthonormal
+along each axis, so the sums over a block go one axis after the other: those
+along the axes other than the reconstruction's are temporaries on the cells
+of the form, whose statements branch on the shift along one axis only, and the
+last sum is in the face's flux. The cell that a fit matches exactly is a
+correction of rank one. No table is larger than (2L + 1)^2 numbers per cell of
+an axis, `Op::Dot` needs no row that is an expression, and the interior uses
+the same statements, faster than before.
+
+- Values against the hand-written kernels: equal to 3e-14 or better for the
+  nine schemes in 1D to 3D (the 3D sector WENO5 excepted, which was not run),
+  and in 1D and 2D with smooth switches, face bounds, mixing ratios, offset
+  and ratio references and on curved grids.
+- One application between walls (n-forms, one thread, new / by hand, ms):
+
+  | Scheme | 2D, 12² | 3D, 9³ |
+  |---|---|---|
+  | WENO3 blocks | | 0.9 / 2.9 |
+  | WENO5 blocks | 0.25 / 0.51 | 7 to 10 / 26 to 28 |
+  | WENO3 directional | | 10 / 22 |
+  | WENO3 sectors | | 12 / 36 |
+  | WENO5 directional | 0.70 / 1.13 | 151 / 707 (11³) |
+  | WENO5 sectors | 1.46 / 2.20 | not run |
+
+  The first call compiles: 42 s to 217 s in 3D.
+- Derivatives in the form on 64² cells between walls (one thread, on a busy
+  machine, new / by hand, ms). The transposes keep their partials while the
+  state stays the same:
+
+  | Scheme | Derivative | Transpose, new state | Transpose, again |
+  |---|---|---|---|
+  | WENO3 blocks, weights held | 0.32 / 3.6 | 0.70 / 3.8 | 0.13 / 3.8 |
+  | WENO3 blocks, Jacobian | 0.17 / 8.6 | 2.0 / 8.7 | 0.31 / 8.7 |
+  | WENO5 blocks, weights held | 2.1 / 10 | 8.3 / 11 | 1.3 / 11 |
+  | WENO5 blocks, Jacobian | 3.3 / 21 | 26 / 22 | 2.6 / 22 |
+
+  The transposes store the covectors of the sums, and before them the
+  derivatives in the coefficients and values of a face's candidates, which are
+  temporaries too (in transposes only: evaluations are up to a third shorter
+  and faster without). Without the first a new state took 55 and 94 ms for WENO5.
+  Without the second the transpose of the frozen sector WENO5 with a limiter
+  and a reference state stored 1,120 numbers per face and wrote 73 MB of
+  source; now it writes 8. WENO5 on 3D blocks writes 11 MB for its frozen
+  transpose, sectors in 3D 8 MB for one evaluation.
+- The derivatives are those of the statements, so the limits that blocks had at
+  walls are gone (the switch, a domain-mean epsilon, exterior values and
+  reference states).
+- Cut cells: block stencils refuse forms hosted on the dual complex of a grid
+  with walls, so there are none.
+- The hand-written kernel, its matrices and transposes are deleted (3,700
+  lines), and the category `kernel` of the allowlist is empty.
+
 ## D. Closures and data at walls
 
 All of these write or read values on the boundary. Once boundary spaces have
@@ -350,12 +403,13 @@ measurements in this file.
 4. **A run on a GPU** (B.4): the script, then what Chris's run finds.
 5. **Boundary data and closures** (D), after the boundary forms:
    `SkewLieDerivative` and the dual-hosted traces, then the TRiSK closures,
-   then the user's language (three pull requests).
-6. **Hodge stars** (E): the measurements first, then what they call for.
+   then the user's language. **Done.**
+6. **Hodge stars** (E): the measurements first, then what they call for. **Done.**
 7. **GEMINA-DEC: statistics and backend loops** (F), with the reductions per
    component in DecLib++.
-8. **Block, directional and sector rules at walls** (C): linear rules, then
-   nonlinear, then cut cells (three pull requests).
+8. **Block, directional and sector rules at walls** (C): one pull request, since
+   the linear and the nonlinear rules share their sums and there are no cut
+   cells. **Done.**
 9. **The audit again**: the category `kernel` of the allowlist is empty, or
    each line left says why, and both libraries' tests run with every step
    compiled.

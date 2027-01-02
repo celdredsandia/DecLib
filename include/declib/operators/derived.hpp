@@ -690,8 +690,7 @@ public:
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;
     /// @brief True when the graph has exact or active-branch derivatives (ComposedOperator::derivative_quality()
     ///        Exact or Piecewise): the piecewise-smooth schemes (sharp TENO, limiters, MP5, PPM, THINC-BVD, face bounds)
-    ///        through InteriorProduct::derivative_in_form(), limiters that read a reference state included, but for
-    ///        those on block stencils of a grid with walls.
+    ///        through InteriorProduct::derivative_in_form(), limiters that read a reference state included.
     [[nodiscard]] bool has_piecewise_jacobian() const noexcept override;
     /// @brief jacobian() with Linearization::Piecewise: the derivative of the active branch. Holds @p alpha by
     ///        reference. @throws TypeError if has_piecewise_jacobian() is false.

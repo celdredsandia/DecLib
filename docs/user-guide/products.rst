@@ -3555,8 +3555,7 @@ walls as :ref:`described there <references-in-cut-cells>`):
 
   Forms of every degree take these bounds and ``Positive``, component by
   component. Below degree :math:`n` a target has one face value per swept axis,
-  so the reference has too. On block stencils of a grid with walls these need
-  ``face_order`` 2 (``TypeError`` otherwise).
+  so the reference has too.
 - Bounds of a ratio reference (a finite ``MixingRatio::lower`` or
   ``upper`` turns them on, with the ``RatioBounds`` of the scheme). The
   bounds stay bounds of the ratio :math:`\sigma = \alpha / \rho` itself (the
@@ -3827,9 +3826,7 @@ selections), face bounds and mixing ratios, with a reference state too (see
 :doc:`differentiation`). The absolute
 values in the Z rules' :math:`\tau` (and in the global indicator of every
 block rule, including :math:`\beta_1`) have kinks where two indicators
-cross, where the derivative is that of one side. Block, directional and
-sector stencils on grids with walls run a hand-written kernel, whose
-derivative holds a domain-mean epsilon fixed.
+cross, where the derivative is that of one side.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio (an unbounded ratio reference
@@ -4370,9 +4367,7 @@ reference, its face values and the limiter are, and at
 :math:`m = m_{\mathrm{ref}}` without a limiter it is the centered operator for
 every scheme. Its derivatives in :math:`m` are exact without a limiter that
 reads the reference, else those of the active branch.
-``tests/test_adjoint_fiber_reference.cpp`` checks this in 1D to 3D. Only on
-block stencils of a grid with walls a face bound with a reference throws
-``TypeError`` here.
+``tests/test_adjoint_fiber_reference.cpp`` checks this in 1D to 3D.
 
 On a grid with a non-periodic axis the form must be hosted on the primal
 complex (``GridMapping::twisted_on_primal()``, no cut cells) and the scheme
@@ -5228,7 +5223,8 @@ cache; ``DECLIB_KERNEL_FLAGS`` replaces the flags. If a kernel cannot be compile
 node-by-node evaluation and prints why once. It does the same for kernels
 whose source is longer than ``-declib_kernels_max_source <bytes>`` (default:
 100 MB; 0: no limit). The derivatives of limited reconstructions in 3D have the
-longest sources, up to 17 MB. Such a source is compiled in parts at the same
+longest sources, up to 17 MB, and the kernel that assembles the matrix of
+WENO5 on 3D blocks next to walls has 9 to 12 MB. Such a source is compiled in parts at the same
 time, in about half a minute on four cores.
 
 Compiling takes seconds the first time a graph runs on a machine: 0.9 to

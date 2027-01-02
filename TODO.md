@@ -41,13 +41,13 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 2 | 4 | 2 | 4 |
-| [2. Performance](#2-performance) |  | 3 | 13 |  | 16 |
+| [1. Code generation](#1-code-generation) |  | 2 | 3 | 2 | 3 |
+| [2. Performance](#2-performance) |  | 3 | 14 |  | 17 |
 | [3. Hodge stars](#3-hodge-stars) |  | 8 | 16 | 11 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 17 | 11 | 14 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
-| [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
+| [7. Differentiability](#7-differentiability) |  | 4 | 5 | 2 | 7 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
 | [9. Operators, solvers and graphs](#9-operators-solvers-and-graphs) |  | 1 | 9 | 5 | 5 |
 | [10. Output](#10-output-checkpoints-and-plots) |  | 2 |  |  | 2 |
@@ -105,13 +105,6 @@ boundary stars with several entries per row. The items below are what the audit 
 
 ### Later
 
-- **Fix: the operator kernels still written by hand**
-  (`cmake/host-loop-allowlist.txt`, category `kernel`; plan:
-  `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
-  and sector stencils next to walls and cut cells (a statement per class of
-  a face times every cell of its block is too large to generate; tables of
-  weights per class would do). `plans/TODO-remaining-stencil-pieces.md`
-  says how each of them goes.
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its
@@ -192,6 +185,12 @@ boundary stars with several entries per row. The items below are what the audit 
   cells (23 ms on the periodic grid): every point near a wall evaluates the
   reverse sweeps of all wall classes at once. Loops per wall class would fix
   both.
+- **Fix: transposed WENO5 Jacobians of block rules at walls in 3D.** With the
+  domain-mean epsilon the kernel of the transpose has 46 MB of source and
+  takes over a minute to write (the forward one has 6 to 13 MB): the partials
+  in the 90 values of the candidates at the faces of each direction are
+  statements of 6,000 operations each. Passing the cotangents of the
+  weights on to the fits, instead of the partials, could shorten it.
 - **Fix: assembling fixed-weight bilinear transposes.**
   `transpose_left(B)->fix_right(w)` assembles by coloring (several dozen
   applications for a wedge); wedges could assemble it from their stencils.
@@ -580,12 +579,6 @@ written as a larger coupled system (the plan's section I).
 
 ### Next
 
-- **Fix: the derivatives that block stencils refuse next to walls**, where
-  the hand-written kernel runs them: in the side of a smooth upwind switch,
-  through an epsilon scaled by the domain mean, in the exterior values, of
-  reference states in the vector field, and of a bounded ratio reference or
-  a face bound with an offset reference (whose adjoint fiber term is refused
-  there, and which takes reference faces of order 2 only below degree n).
 - **Fix: data parts kept out of transport derivatives.** In the cut-cell
   interior derivative of k < n forms and the adjoint interior product, and
   in the lowering of linearizations to the frozen extrusion node.

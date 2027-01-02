@@ -83,11 +83,10 @@ std::vector<Case> cases(int n, bool open)
         c.push_back({"weno5, velocity order 4", scheme(Reconstruction::WENO5, FaceBound::None, ExtrusionStencil::Pencil, 4)});
         c.push_back({"weno3, monotone, velocity order 4", scheme(Reconstruction::WENO3, FaceBound::Monotone, ExtrusionStencil::Pencil, 4)});
     }
-    if (n == 2 && !open) {
+    if (n == 2) {
         c.push_back({"block weno3", scheme(Reconstruction::WENO3, FaceBound::None, ExtrusionStencil::Block)});
         c.push_back({"block weno3, monotone", scheme(Reconstruction::WENO3, FaceBound::Monotone, ExtrusionStencil::Block)});
     }
-    if (n == 2 && open) c.push_back({"block weno3", scheme(Reconstruction::WENO3, FaceBound::None, ExtrusionStencil::Block)});
     return c;
 }
 
@@ -223,10 +222,6 @@ TEST(AdjointFiberReference, KeepsTheNonlinearContract)
                 const std::string what = std::to_string(n) + (periodic ? "D periodic " : "D open ") + c.name;
                 const bool bounded = c.s->options().bound != FaceBound::None;
                 test::check_nonlinear_contract(*L, p.m, what);
-                if (!periodic && c.s->options().stencil == ExtrusionStencil::Block) { // (no derivatives of the weights there)
-                    EXPECT_FALSE(L->has_exact_jacobian() || L->has_piecewise_jacobian()) << what;
-                    continue;
-                }
                 EXPECT_EQ(L->has_exact_jacobian(), !bounded) << what;
                 ASSERT_TRUE(L->has_piecewise_jacobian()) << what;
                 // The derivative of the active branch, at a step that keeps the branch.
@@ -266,7 +261,6 @@ TEST(AdjointFiberReference, TheTransposeHasDerivativesInEveryInput)
             };
             same(p.u, (*ik)(p.u, p.m));
             if (!moves_with_velocity(c)) same(w, (*ik->approximate_jacobian_left(p.u, p.m))(w));
-            if (!periodic && c.s->options().stencil == ExtrusionStencil::Block) continue; // (no derivatives there)
             // Taylor remainders at small steps, in the side's velocity, the form and the covector.
             const auto check = [&](const Expr& of, const Expr& ex, const Expr& em, const Expr& ec, const Form& z, const char* input) {
                 const auto F = ComposedOperator::create(ik->transpose_in_velocity(ex, em, ec, false), {of});

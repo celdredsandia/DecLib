@@ -139,15 +139,12 @@ struct IxLimiter {
 // w plus a constant per face (frozen with the weights). RefOffset:
 // w = alpha - ref, face values r_f of the reference; RefRatio: w = alpha -
 // sigma_ref rho with sigma_ref = ref / carrier cell by cell, face ratios
-// sigma_ref,f. `faces` brings the face values (a form in the range of the
-// kernel) up to date and returns them; without it (an offset reference below degree n, whose targets have a face
-// value along each of their axes) the kernel takes the centered ones of order 2.
+// sigma_ref,f (IxLowerFaces).
 enum ReferenceKind : int { RefNone = 0, RefOffset = 1, RefRatio = 2 };
 struct IxReference {
     int kind = RefNone;
     const Form* form = nullptr;
     const Form* carrier = nullptr;
-    std::function<const Form&()> faces;
 };
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
@@ -200,7 +197,7 @@ struct CandSet {
     int up = 0, cen = 1, down = 2;
 };
 
-KOKKOS_INLINE_FUNCTION CandSet cand_set(int kind)
+inline CandSet cand_set(int kind)
 {
     CandSet s;
     s.nc = 3;
@@ -363,8 +360,6 @@ struct IxGrid {
     const RtEntry* rt = nullptr;
     int rt_lo[3][2] = {}, rt_cnt[3][2] = {}, rt_off[3][2] = {};
     Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
-    // Mean squared difference of neighbouring densities of component c along b, set per call.
-    Scalar scale[3][stag::detail::max_components] = {};
     int upwind_switch = UpwindSign; // how upwind-biased reconstructions blend the two sides
     Real switch_width = 0;          // velocity scale delta of a smooth switch
     // Limiter of upwind-biased reconstructions (FaceBound, MixingRatio).
@@ -375,24 +370,15 @@ struct IxGrid {
     Real ratio_lo = 0, ratio_hi = 0, ratio_c = 1, ratio_relax = 0.5;
     int near = NeighboursAxis; // the cells the local bounds of the ratio read, a NeighbourKind
     int car_unit = 0;       // 1: the carrier is the volume form, of density 1 (no values, car stays null)
-    Scalar cscale[3] = {};                 // WENO scale of the carrier, set per call
-    const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
-    const Scalar* care = nullptr;          // its exterior values, or null
     // IndicatorSpace::Physical on a mapped geometry: |T + b|_ref / |T + b|_phys
     // per local index of alpha (the cell behind each value), bound per call;
     // null: the indicators read the reference densities.
-    const Scalar* ind = nullptr;
     int ind_phys = 0; // 1 if the kernel has that table
     // A reference state read by the limiters (IxReference): its kind, the
     // reference's values (ghosted local layout of alpha) and exterior
     // values, those of its carrier (RefRatio), and the face values (ghosted
     // local layout of the result), or null (IxReference::faces). Bound per call.
     int refkind = RefNone;
-    const Scalar* rref = nullptr;
-    const Scalar* rrefe = nullptr;
-    const Scalar* rcar = nullptr;
-    const Scalar* rcare = nullptr;
-    const Scalar* rface = nullptr;
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     // Average over the target of u^b times the density: 0 the product of the
     // averages, 1 fourth order, 2 sixth order (velocity order 6 on pencils).
@@ -414,59 +400,13 @@ struct IxGrid {
     // exterior values). convert = 2: a flux X, mx holds |f^| det J and mxe
     // the same for the exterior values. Bound per call (device or host).
     int convert = 0;
-    const Scalar* jinv = nullptr;
-    const Scalar* jinve = nullptr;
-    const Scalar* mxe = nullptr;
-    // Block stencils (ExtrusionStencil::Block): multi-dimensional
-    // least-squares reconstructions with multi-resolution WENO weights (see
-    // BlockTables). blk_L is the widest level; the tables are bound per call
-    // (device or host).
-    // 1: the plans hold the derivatives of the face densities in alpha
-    // instead of the frozen weights (the derivative terms of block_side() and
-    // its variants).
-    // 2 and 3 (no limiter): the derivative of the weights lam(v) in the
-    // densities v of the slots, contracted with the densities w of the form
-    // `wform` (2: sum_m dlam_m/dv_k w_m over k, the weights of the derivative
-    // of lam(v) . w in v) or applied to them (3: sum_k dlam_m/dv_k w_k over m);
-    // see IxWeights. 4 and 5 (the same): the second derivative of the weights
-    // along the direction of the form `wdir`, contracted with `wform` (4) or
-    // applied to it (5). 6: the Hessian of the face density along `wdir`, as
-    // weights (the second derivative of mode 1; block_weight_modes()).
-    int derivative = 0;
-    const Scalar* wform = nullptr; // ghosted local layout of alpha, bound per call
-    const Scalar* wdir = nullptr;  // ghosted local layout of alpha, bound per call (modes 4 and 5)
-    const Scalar* wforme = nullptr; // their exterior values, or null
-    const Scalar* wdire = nullptr;
+    // Block stencils (ExtrusionStencil::Block): multi-dimensional least-squares reconstructions with
+    // multi-resolution WENO weights; blk_L is the widest level (see BlockTables and AxisFit).
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
     int blk_ncoef[3] = {1, 0, 0};
-    int blk_ncell[3] = {1, 0, 0};
     signed char blk_exp[ix_block_coef][3] = {};
-    int blk_h1 = 0, blk_h2 = 0; // offsets in blk of the indicator matrices of levels 1 and 2
-    const Scalar* blk = nullptr;
-    const int* blk_off = nullptr;
-};
-
-// The weights a frozen application gives the densities at each face
-// (IxGrid::derivative): 0 the frozen weights lam(alpha_ref); 1 the
-// derivative in the form at alpha_ref, lam + (dlam)^T alpha_ref; 2 the
-// derivative of the weights contracted with `with`, (dlam)^T with, so that
-// the application to a direction d of alpha_ref is the derivative of the
-// frozen application to `with` in alpha_ref along d; 3 the derivative of the
-// weights along `with`, (dlam) with, applied to a form x: the same number with
-// the roles of x and `with` exchanged; 4 and 5 the same with the second
-// derivative of the weights along `dir`: 4 (d2lam[dir, .])^T with, so that
-// the application to a direction d is the second derivative of the frozen
-// application to `with` along dir and d; 5 (d2lam[dir, with]) applied to a
-// form x; 6 the derivative of mode 1 along `dir`, the Hessian of the face
-// densities in alpha_ref applied to dir (with the exterior values of
-// alpha_ref, as mode 1), as weights for x. No mode takes a limiter, modes 2 to
-// 6 no reference state.
-struct IxWeights {
-    int mode = 0;
-    const Form* with = nullptr;
-    const Form* dir = nullptr;
 };
 
 class InteriorKernel;
@@ -520,119 +460,8 @@ public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
                    std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr,
-                   const BlockTables* blocks = nullptr, std::vector<RtEntry> recon_tables = {},
+                   std::shared_ptr<const BlockTables> blocks = nullptr, std::vector<RtEntry> recon_tables = {},
                    std::shared_ptr<_p_Vec> owned_ma = nullptr);
-
-    // out = i_X alpha, with the configured reconstruction. The exterior
-    // values of X and of alpha are read where they are set and the flag is
-    // true; a false flag gives the part linear in that argument. With
-    // exterior_layout and no exterior values of alpha read, zero exterior
-    // values are read instead: cut dual cells count as whole cells, as with
-    // data, so that this is the part linear in alpha of the call with data.
-    void apply(const Form& X, const Form& alpha, Form& out, bool x_exterior = true, bool alpha_exterior = true,
-               bool exterior_layout = false) const;
-
-    // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
-    // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
-    // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply(). With weights.mode 1 (no mixing ratio), the
-    // derivative in alpha at alpha_ref instead: the weights of each face
-    // density replaced by its derivative (IxGrid::derivative); modes 2 and 3
-    // as IxWeights. The same for apply_frozen() and apply_transpose_in_form().
-    // With Xdir, the upwind side from Xdir (with its exterior values) and the
-    // velocity from X without its exterior values, so
-    // that the result is linear in X too; `weights` as IxWeights.
-    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
-                         IxWeights weights = {}, const Form* Xdir = nullptr) const;
-
-    // Matrix of beta -> i_X e(beta), where e(beta) holds on the cells outside the domain (exterior values) what the
-    // stencil S (an exterior derivative) gives from the cells of beta inside it, and zero inside: what the exterior
-    // values of d beta contribute through beta's cells in the boundary. For block stencils (the others have
-    // statements: detail::exterior_product()). The reconstruction is frozen at (X, alpha_ref) with its exterior values, `weights` as for assemble_in_form(). bdm is the DM of beta.
-    Mat assemble_wall_inflow(const Form& X, const Form& alpha_ref, const StencilOp& S, DM bdm, MatType type,
-                             IxWeights weights = {}) const;
-
-    // A matrix (faces x cells of alpha) whose entries are the cells off the pencils that the bounds of a mixing
-    // ratio read (RatioNeighbourhood::Star and Block), or null without such cells: what the derivatives in the
-    // form add to the pattern of assemble_in_form().
-    [[nodiscard]] Mat neighbour_pattern(MatType type) const;
-
-    // Matrix of X -> i_X alpha (centered reconstruction only), with the
-    // exterior values of alpha and without those of X. With Xdir, any
-    // reconstruction: the derivative in the owned values of X at Xdir of
-    // i_X alpha with the upwind side and the WENO weights frozen (from Xdir,
-    // with its exterior values, and alpha), plus for a smooth upwind switch the
-    // derivative of the switch at the face itself (left out with a limiter).
-    // The velocity samples use the stencils of the value at Xdir: those with
-    // exterior values where Xdir has them (the exterior values held fixed).
-    Mat assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir = nullptr) const;
-    // Its matrix-free action x -> y, and apply_transpose_in_vector() its transpose.
-    void apply_in_vector(const Form& alpha, const Form& x, Form& y, const Form* Xdir = nullptr) const;
-
-    // Matrix-free apply of the first matrix: y = A x, with the reconstruction
-    // weights frozen at (X, alpha_ref); exterior_layout as for apply().
-    void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
-                      bool exterior_layout = false, IxWeights weights = {}, const Form* Xdir = nullptr) const;
-
-    // Matrix-free transposes of the two matrices above: x = A^T y, computed
-    // by scattering the same entries with atomics and summing the ghost
-    // contributions to their owners.
-    // With Xdir, the upwind side is chosen by Xdir (with its exterior values)
-    // instead of X: the transpose in alpha of the mixed operator below, with
-    // X the input z.
-    void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
-                                 bool exterior_layout = false, const Form* Xdir = nullptr,
-                                 IxWeights weights = {}) const;
-    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x, const Form* Xdir = nullptr) const;
-
-    // The derivatives of the frozen application with a limiter: a mixing ratio whose carrier is the form rho, in
-    // place of the kernel's carrier, or null when it is the volume form; or a face bound, rho null. Without a
-    // reference state. With
-    // E(s, omega, rho; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s), the carrier being rho, the
-    // scalar
-    //   Psi(y, w, beta; s, omega, rho) = <y, E(s, omega, rho; w, beta)>
-    // is linear in each of y, w and beta (the linear slots) and nonlinear in s, omega and rho (the nonlinear
-    // slots; s through the clips of the product correction only, under the sign switch). LimitedSpec::out names
-    // the slot of the output: a linear slot gives the derivative of Psi along the ndir (at most two) directions
-    // dir[k] in the nonlinear slots dslot[k], as its gradient in that slot (y: one number per face, in the range;
-    // w: the vector space; beta: the form space), the other two linear slots holding forms; a nonlinear slot
-    // gives the gradient in it (s: the vector space, through the velocity samples with s's exterior values;
-    // omega and rho: the form space) of the derivative along at most one direction, the three linear slots
-    // holding forms. The derivatives are those of the active branch (upwind sides, clips, the bounds of the ratio
-    // interval) in the owned values; the exterior values of s, omega and rho are data, beta's are not read. Every
-    // first and second derivative of E and of its transposes in w and beta is one of these.
-    struct LimitedSpec {
-        int out = 0;                    // 0 y, 1 w, 2 beta, 3 s, 4 omega, 5 rho
-        const Form* y = nullptr;        // the linear slots (the output's is unused)
-        const Form* w = nullptr;
-        const Form* beta = nullptr;
-        int ndir = 0;                   // the directions in nonlinear slots
-        int dslot[2] = {3, 3};
-        const Form* dir[2] = {nullptr, nullptr};
-    };
-    void apply_limited_derivative(const Form& s, const Form& omega, const Form* rho, const LimitedSpec& spec,
-                                  Form& out) const;
-    // A copy of the kernel whose mixing ratio reads `carrier`.
-    [[nodiscard]] InteriorKernel with_carrier(const Form* carrier) const;
-
-    // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
-    // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen
-    // by Xdir and the WENO weights taken from alpha_ref. Bilinear in (alpha,
-    // c); z = A(alpha)^T c is in the layout of X. On a grid with a
-    // non-periodic axis the reconstruction reads the exterior values of
-    // alpha_ref and Xdir (inflow data, and the upwind side at the boundary),
-    // and u^b(z) the owned values of z only (velocity interpolation without
-    // exterior values); with alpha_exterior the exterior values of alpha_ref
-    // also enter z as data, which makes it affine in alpha. No cut cells
-    // (forms hosted on the dual complex of such a grid). With alpha =
-    // alpha_ref and Xdir = X, A(alpha) X = i_X alpha on a periodic grid.
-    // assemble_mixed() is its matrix (rows: X, columns: alpha), without the
-    // data; its transpose is apply_transpose_in_form(z, &alpha_ref, c, x,
-    // false, &Xdir).
-    void apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
-                     bool alpha_exterior = false, IxWeights weights = {}) const;
-    [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type,
-                                     IxWeights weights = {}) const;
 
     // True if a reconstruction reads the epsilon of the nonlinear weights: the WENO family and presets
     // everywhere; MP5 and PPM only in their WENO5 fallback next to walls and on irregular cells; never the
@@ -644,8 +473,6 @@ public:
     {
         return grid_.block && grid_.kind >= ReconWeno3 && grid_.kind != ReconLimited;
     }
-    // True on block stencils, which the kernel applies itself at walls; pencils run by their statements only.
-    [[nodiscard]] bool on_blocks() const noexcept { return grid_.block != 0; }
     // True with a limiter at the faces: a face bound (FaceBound::Positive) or a mixing ratio.
     [[nodiscard]] bool limits_faces() const noexcept;
     // True if every axis is periodic: no exterior values to read or write.
@@ -656,31 +483,21 @@ public:
         return true;
     }
 
-    // i_X alpha as statements (src/ir): the velocity samples, the densities
-    // and the reconstruction of every target as expressions, the epsilon
-    // scaled by the domain mean as a reduction, the limiters, the face bound
-    // and mixing ratios (the carrier a coefficient field) as selects. Pencil
-    // stencils on periodic axes of rectilinear geometries; a kernel with a
-    // reference state lowers through lower_passes() (InteriorProduct::lower()),
-    // which gives its face values. False (and why) elsewhere.
+    // i_X alpha as statements (src/ir): the velocity samples, the densities and the reconstruction of every
+    // target as expressions, the epsilon scaled by the domain mean as a reduction, the limiters, the face bound
+    // and mixing ratios (the carrier a coefficient field) as selects. A kernel with a reference state lowers
+    // through lower_passes() (InteriorProduct::lower()), which gives its face values. False (and why) for the few
+    // combinations without statements.
     bool lower(ir::NodeBuilder& b, std::string& why) const;
     // The statements of a sum of passes (IxLowering): with a reference state, the deviation's kernel and
     // the reference's part (InteriorProduct::apply()), every pass on the same groups of faces.
     static bool lower_passes(ir::NodeBuilder& b, const IxLowering& L, std::string& why);
 
-    // The error of the members below on pencils, when their statements cannot run here.
-    void explain_missing_statements(std::string why) const { no_statements_ = std::move(why); }
-
 private:
-    // Throws unless the kernel is on block stencils: the pencils' statements have no kernel.
-    void require_blocks(const char* what) const;
-    mutable std::string no_statements_; // explain_missing_statements()
-    // The grid with `range` set from alpha (WENO reconstructions only), and
-    // the WENO scales of the carrier and the ratio with a carrier.
-    IxGrid grid_for(const Form* alpha) const;
     IxGrid grid_;
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;
+    SpacePtr aspace_;
     Vec mx_, ma_, mt_;
     // The entries (J^{-1})_{bc} of IxGrid::jinv (or jinve with `exterior`) as a ghosted local vector on the grid of
     // X, the row b at the component c of X: the coefficients that the statements read.
@@ -695,12 +512,8 @@ private:
     Vec mar_ = nullptr;                // with mae_, the reference measures of the cells
     const Form* carrier_ = nullptr;
     IxReference reference_;
-    struct BlockStore;
-    std::shared_ptr<const BlockStore> blocks_; // block tables, host and device copies, or null
-    struct ReconStore;
-    std::shared_ptr<const ReconStore> recon_; // reconstruction tables, host and device copies
-    // Points the table pointers of g (blocks, reconstructions) at the host or device copies.
-    void bind_tables(IxGrid& g, bool host) const;
+    std::shared_ptr<const BlockTables> blocks_;       // of block stencils, or null
+    std::shared_ptr<const std::vector<RtEntry>> recon_; // the reconstruction tables
     // One pass of lower_passes(): the value of every (group, component) as a node of b's program,
     // in groups_ order (terms[i * ncomp + c]).
     bool lower_terms(ir::NodeBuilder& b, std::string& why, const IxLowerDensity& density, const IxLowerFaces& faces,
@@ -722,6 +535,8 @@ public:
         mxdm_ = mx;
         madm_ = ma;
     }
+    // The space of the form, on which the statements keep values of its cells.
+    void set_form_space(SpacePtr space) { aspace_ = std::move(space); }
     // The measures by which the exterior values of the form are divided (layout of ma) where they are not those of
     // the values: a cut cell has two, of its parts inside and outside, on a mapped geometry with the geometric
     // carrier. `reference` holds the measures of the reference grid.

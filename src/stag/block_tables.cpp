@@ -1,8 +1,6 @@
 #include "stag/block_tables.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <utility>
 
 #include "declib/core/error.hpp"
 
@@ -31,33 +29,49 @@ LD falling(int p, int a)
     return f;
 }
 
-// Solves A X = B in place (A: m x m, B: m x r, row-major), partial pivoting.
-void solve(std::vector<LD>& A, std::vector<LD>& B, int m, int r)
-{
-    for (int c = 0; c < m; ++c) {
-        int piv = c;
-        for (int i = c + 1; i < m; ++i)
-            if (std::fabs(A[i * m + c]) > std::fabs(A[piv * m + c])) piv = i;
-        if (std::fabs(A[piv * m + c]) < LD(1e-14)) throw Error("block reconstruction: singular least-squares system");
-        if (piv != c) {
-            for (int j = 0; j < m; ++j) std::swap(A[c * m + j], A[piv * m + j]);
-            for (int j = 0; j < r; ++j) std::swap(B[c * r + j], B[piv * r + j]);
-        }
-        for (int i = 0; i < m; ++i) {
-            if (i == c) continue;
-            const LD f = A[i * m + c] / A[c * m + c];
-            if (f == LD(0)) continue;
-            for (int j = c; j < m; ++j) A[i * m + j] -= f * A[c * m + j];
-            for (int j = 0; j < r; ++j) B[i * r + j] -= f * B[c * r + j];
-        }
-    }
-    for (int i = 0; i < m; ++i)
-        for (int j = 0; j < r; ++j) B[i * r + j] /= A[i * m + i];
-}
-
 } // namespace
 
-BlockTables make_block_tables(int n, int L, unsigned masks, const int* periodic)
+AxisFit make_axis_fit(int L, int s, bool averaged)
+{
+    const int w = 2 * L + 1;
+    const auto at = [w](int i, int q) { return static_cast<std::size_t>(i * w + q); };
+    // Gram-Schmidt from the monomials, twice (the first pass leaves the round-off of large shifts).
+    std::vector<LD> value(at(w, 0)), mono(at(w, 0), 0);
+    for (int i = 0; i < w; ++i) {
+        for (int q = 0; q < w; ++q) value[at(i, q)] = cell_moment(i, s - L + q, averaged);
+        mono[at(i, i)] = 1; // (transposed: [i][m])
+        for (int pass = 0; pass < 2; ++pass)
+            for (int j = 0; j < i; ++j) {
+                LD dot = 0;
+                for (int q = 0; q < w; ++q) dot += value[at(i, q)] * value[at(j, q)];
+                for (int q = 0; q < w; ++q) value[at(i, q)] -= dot * value[at(j, q)];
+                for (int m = 0; m <= j; ++m) mono[at(i, m)] -= dot * mono[at(j, m)];
+            }
+        LD norm = 0;
+        for (int q = 0; q < w; ++q) norm += value[at(i, q)] * value[at(i, q)];
+        norm = std::sqrt(norm);
+        for (int q = 0; q < w; ++q) value[at(i, q)] /= norm;
+        for (int m = 0; m <= i; ++m) mono[at(i, m)] /= norm;
+    }
+    // (The zeros of even and odd polynomials exact: the generated code leaves their terms out.)
+    const auto clean = [](LD x) { return std::fabs(x) < LD(1e-15) ? Scalar(0) : Scalar(x); };
+    AxisFit f;
+    f.L = L;
+    f.at.resize(value.size());
+    f.monomial.resize(mono.size());
+    for (int i = 0; i < w; ++i) {
+        LD c = 0;
+        for (int q = 0; q < w; ++q) f.at[at(i, q)] = clean(value[at(i, q)]);
+        for (int m = 0; m <= i; ++m) {
+            f.monomial[at(m, i)] = clean(mono[at(i, m)]);
+            c += mono[at(i, m)] * cell_moment(m, 0, averaged);
+        }
+        f.centre.push_back(clean(c));
+    }
+    return f;
+}
+
+BlockTables make_block_tables(int n, int L)
 {
     if (n < 1 || n > 3 || L < 1 || L > 2) throw Error("block reconstruction: bad dimension or level");
     BlockTables t;
@@ -79,16 +93,12 @@ BlockTables make_block_tables(int n, int L, unsigned masks, const int* periodic)
         for (int i = 0; i < nc; ++i)
             if (t.exps[i][0] + t.exps[i][1] + t.exps[i][2] <= 2 * l) ++c;
         t.ncoef[l] = c;
-        int cells = 1;
-        for (int a = 0; a < n; ++a) cells *= 2 * l + 1;
-        t.ncell[l] = cells;
     }
     // Smoothness indicator matrices.
     for (int l = 1; l <= L; ++l) {
         const int m = t.ncoef[l];
-        t.h_off[l] = static_cast<int>(t.data.size());
-        t.data.resize(t.data.size() + std::size_t(m) * m, Scalar(0));
-        Scalar* H = t.data.data() + t.h_off[l];
+        auto& H = t.indicator[l];
+        H.resize(static_cast<std::size_t>(m) * m);
         const int kappa = 2 * l;
         for (int i = 0; i < m; ++i)
             for (int j = 0; j < m; ++j) {
@@ -109,65 +119,8 @@ BlockTables make_block_tables(int n, int L, unsigned masks, const int* periodic)
                             }
                             s += term;
                         }
-                H[i * m + j] = Scalar(s);
+                H[static_cast<std::size_t>(i * m + j)] = Scalar(s);
             }
-    }
-    // Least-squares maps.
-    t.offsets.assign(std::size_t(8) * 3 * ix_block_codes, -1);
-    for (unsigned mask = 0; mask < (1u << n); ++mask) {
-        if (!((masks >> mask) & 1u)) continue;
-        for (int l = 1; l <= L; ++l) {
-            const int m = t.ncoef[l], cells = t.ncell[l], w = 2 * l + 1;
-            int smin[3] = {0, 0, 0}, smax[3] = {0, 0, 0};
-            for (int a = 0; a < n; ++a)
-                if (!periodic[a]) {
-                    smin[a] = -l;
-                    smax[a] = l;
-                }
-            for (int s2 = smin[2]; s2 <= smax[2]; ++s2)
-                for (int s1 = smin[1]; s1 <= smax[1]; ++s1)
-                    for (int s0 = smin[0]; s0 <= smax[0]; ++s0) {
-                        const int s[3] = {s0, s1, s2};
-                        // Moments of every monomial on every cell.
-                        std::vector<LD> A(std::size_t(cells) * m);
-                        int centre = -1;
-                        for (int q = 0; q < cells; ++q) {
-                            int o[3] = {0, 0, 0}, rest = q;
-                            for (int a = 0; a < n; ++a) {
-                                o[a] = s[a] - l + rest % w;
-                                rest /= w;
-                            }
-                            if (o[0] == 0 && o[1] == 0 && o[2] == 0) centre = q;
-                            for (int i = 0; i < m; ++i) {
-                                LD v = 1;
-                                for (int a = 0; a < n; ++a) v *= cell_moment(t.exps[i][a], o[a], (mask >> a) & 1u);
-                                A[std::size_t(q) * m + i] = v;
-                            }
-                        }
-                        // KKT system: min sum_{q != centre} (A_q c - u_q)^2
-                        // subject to A_centre c = u_centre.
-                        const int K = m + 1;
-                        std::vector<LD> S(std::size_t(K) * K, 0), R(std::size_t(K) * cells, 0);
-                        for (int q = 0; q < cells; ++q) {
-                            if (q == centre) continue;
-                            for (int i = 0; i < m; ++i) {
-                                for (int j = 0; j < m; ++j) S[i * K + j] += A[q * m + i] * A[q * m + j];
-                                R[i * cells + q] += A[q * m + i];
-                            }
-                        }
-                        for (int i = 0; i < m; ++i) {
-                            S[i * K + m] = A[centre * m + i];
-                            S[m * K + i] = A[centre * m + i];
-                        }
-                        R[m * cells + centre] = 1;
-                        solve(S, R, K, cells);
-                        const int code = block_code(s, n);
-                        t.offsets[(std::size_t(mask) * 3 + l) * ix_block_codes + code] =
-                            static_cast<int>(t.data.size());
-                        for (int i = 0; i < m; ++i)
-                            for (int q = 0; q < cells; ++q) t.data.push_back(Scalar(R[i * cells + q]));
-                    }
-        }
     }
     return t;
 }

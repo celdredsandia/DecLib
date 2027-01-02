@@ -73,7 +73,7 @@ std::vector<const Form*> filled(const ir::Program& p, const std::vector<const Fo
 } // namespace
 
 struct OwnStatements::Run {
-    std::shared_ptr<const ir::CompiledProgram> kernels; // not grouped(): the host evaluator runs its program
+    std::shared_ptr<ir::CompiledProgram> kernels; // not grouped(): the host evaluator runs its program
     std::map<int, std::unique_ptr<Form>> zeros; // by node: arguments given as null that the kernel opens
 };
 
@@ -91,6 +91,7 @@ void OwnStatements::run(const Key& k, const MakeProgram& program, const std::vec
         run->kernels = ir::compile(program(keep), comm);
         if (keep && run->kernels->program.steps().front().stored && !run->kernels->grouped())
             run->kernels = ir::compile(program(false), comm);
+        if (run->kernels->grouped()) run->kernels->release_expressions();
         r = std::move(run);
     }
     if (r->kernels->grouped()) {
@@ -239,6 +240,7 @@ bool lower_fixed(const BilinearOperator& B, int s, const Form& fixed, ir::NodeBu
                                             "the fixed argument", false);
     ir::NodeBuilder whole(b.program(), s == 0 ? std::vector<int>{f, b.input(0)} : std::vector<int>{b.input(0), f},
                           b.output());
+    whole.set_for_adjoint(b.for_adjoint());
     if (!B.lower(whole)) return false;
     b.take(whole);
     return true;
