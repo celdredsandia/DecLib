@@ -37,5 +37,5 @@ b=weno5/block,weno5/block/mono,weno5/block/peaks
 c=weno:5:z:eps=1e-40/zero
 "$study" cost $c,$c/mono,$c/peaks 256 2 > "$out/zero-cost-2d.txt" 2>/dev/null
 "$study" cost $c,$c/mono,$c/peaks 48 3 > "$out/zero-cost-3d.txt" 2>/dev/null
-"$study" cost $c,$c/fct,$c/fct/cube,$c/fct/smooth 256 2 > "$out/zero-rate-cost-2d.txt" 2>/dev/null
-"$study" cost $c,$c/fct,$c/fct/cube,$c/fct/smooth 48 3 > "$out/zero-rate-cost-3d.txt" 2>/dev/null
+"$study" cost $c,$c/mono,$c/peaks,$c/fct,$c/fct/cube,$c/fct/smooth 256 2 > "$out/zero-rate-cost-2d.txt" 2>/dev/null
+"$study" cost $c,$c/mono,$c/peaks,$c/fct,$c/fct/cube,$c/fct/smooth 48 3 > "$out/zero-rate-cost-3d.txt" 2>/dev/null
