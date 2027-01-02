@@ -628,6 +628,60 @@ def test_trisk_edge_bounds(mapping, boundary):
         dl.MassFluxRatio(h, mass, bound=dl.EdgeBoundOptions(dl.EdgeBound.POSITIVE, kappa=0.5))
 
 
+@pytest.mark.parametrize("mapping", [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()])
+def test_trisk_depth_cap(mapping):
+    # The coefficients of TriskQ capped by the depth on a layer that is thin in places: antisymmetric, no effect on
+    # an even layer, the derivatives of the active branch, and the node with the mass as an input.
+    M = manifold(2, 12, mapping=mapping)
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in range(3))
+    S1, S2 = M.space(1, dl.Orientation.STRAIGHT), M.space(2, dl.Orientation.STRAIGHT)
+    G, u = random_form(T1, 2), random_form(S1, 3)
+    f = S2.from_function(lambda x, y: 2.0 + x + 0.3 * y)
+    R = dl.TriskR(T2)
+    even = T2.from_function(lambda x, y: 1 + 0.4 * np.sin(2 * np.pi * x))
+    thin = T2.from_function(lambda x, y: 1e-3 + max(0.0, np.sin(2 * np.pi * x) * np.sin(2 * np.pi * y)))
+    noise = random_form(T2, 1)  # no two depths or vorticities are the same: there the cap has a kink
+    noise.vec.pointwiseMult(noise.vec, thin.vec)
+    thin.axpy(0.3, noise)
+    q, F = dl.trisk_potential_vorticity(f, thin, R), dl.MassFlux(S1)(thin, u)
+    Q, free = dl.TriskQ(T1, depth_ratio=2, mass=thin), dl.TriskQ(T1)
+    pairing = dl.TopologicalPairing(S1)
+    size = Q(q, F).norm("max")
+    assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-11 * (1 + size)
+    assert free(q, F).norm("max") > 2 * size
+    qe = dl.trisk_potential_vorticity(f, even, R)
+    Qe = dl.TriskQ(T1, depth_ratio=3, mass=even)
+    assert (Qe(qe, F) - free(qe, F)).norm("max") < 1e-12
+    assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-11 * (1 + size)
+
+    dh = random_form(T2, 4)
+    dh.vec.pointwiseMult(dh.vec, thin.vec)
+    want = Q.mass_derivative(q, F)(dh)
+    values = []
+    for sign in (1, -1):
+        h = thin.copy()
+        h.axpy(sign * 1e-5, dh)
+        values.append(dl.TriskQ(T1, depth_ratio=2, mass=h)(q, F))
+    fd = values[0] - values[1]
+    fd.vec.scale(1 / 2e-5)
+    assert (fd - want).norm("max") < 1e-4 * (1 + want.norm("max"))
+    assert free.mass_derivative(q, F) is None
+
+    args = [dl.Expr.argument(V, n) for V, n in ((T0, "q"), (T1, "F"), (S1, "u"), (T2, "h"))]
+    N = dl.ComposedOperator(Q.node(*args), args)
+    x, y = dl.MultiForm(N.domain_space), dl.MultiForm(N.range_space)
+    for i, a in enumerate((q, F, u, thin)):
+        x[i] = a
+    N.apply(x, y)
+    assert (y[0] - Q(q, F)).norm("max") < 1e-12 * (1 + size)
+    with pytest.raises(TypeError):
+        Q.node(*args[:3])  # no mass
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, depth_ratio=2)  # no mass
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, dl.QScheme.ACCURATE, depth_ratio=2, mass=thin)
+
+
 def _swe_tendency(M, h, u, f, rec, closure=None):
     """The TRiSK shallow water tendencies (h_t, u_t, du_b/dt) with a depth reconstruction."""
     S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)

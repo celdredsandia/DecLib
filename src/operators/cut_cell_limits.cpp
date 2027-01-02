@@ -123,6 +123,11 @@ LimitedFluxes ratio_limited_fluxes(const Expr& x, const Expr& alpha, const Expr&
         o.bound = FaceBound::Positive;
         s = ExtrusionScheme::create(o);
     }
+    if (!mu && reference.form && o.bound != FaceBound::None) {
+        // (The volume has nothing to bound; with a reference the bound would be one of the density.)
+        o.bound = FaceBound::None;
+        s = ExtrusionScheme::create(o);
+    }
     const auto ik = InteriorProduct::create(x.space(), V, s);
     const auto transport = [&](const InteriorProduct& i, const Expr& a) {
         const Expr F = i(x, a);
@@ -140,6 +145,8 @@ LimitedFluxes ratio_limited_fluxes(const Expr& x, const Expr& alpha, const Expr&
     Expr high;
     if (!reference.form)
         high = flux(alpha);
+    else if (!mu)
+        high = transport(*InteriorProduct::create(x.space(), V, s, reference), alpha);
     else if (o.bound != FaceBound::None)
         high = with_bounded_carrier(x, alpha, mu, carrier.flux, mr, reference, o, transport);
     else

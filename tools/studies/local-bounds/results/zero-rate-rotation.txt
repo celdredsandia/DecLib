@@ -1,0 +1,6 @@
+# 2D rotation, scalar, N = 100, CFL 0.300 (1481 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        excursion 
+weno5/fct                    2.829e-01  3.548e-01  7.572e-01  -1.849e-29 9.777e-01  3.469e-18 
+weno5/fct/cube               2.742e-01  3.460e-01  7.422e-01  -2.578e-21 9.851e-01  1.031e-02 
+weno5/fct/smooth             2.715e-01  3.442e-01  7.370e-01  -2.928e-04 9.863e-01  1.258e-02 
+weno5/fct/cube/smooth        2.689e-01  3.434e-01  7.360e-01  -7.940e-04 9.932e-01  1.347e-02 

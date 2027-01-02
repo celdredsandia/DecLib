@@ -6,8 +6,11 @@ thickness of the mass flux ``r F`` (``MassFluxRatio``, a layer of 0.1 below the 
 vorticity of a layer of depth 1 (``TriskQ`` with ``QScheme.ACCURATE``). WENO5 edge values, SSP-RK3, the largest outflow of a
 cell 0.45 of what it holds. Prints the L1 error relative to the shapes, the range, and the largest excursion of a
 cell in one Euler stage beyond the range of itself and its four neighbours. ``cost`` times one evaluation.
+``thin`` lets a column fall onto a thin layer in rotation, for several caps of the Coriolis term by the depth
+(``TriskQ(depth_ratio=...)``): the part of the run done when the speed passes 100, the largest speed, the relative
+change of the energy and the smallest depth.
 
-Usage: trisk_bounds.py shapes [N] | trisk_bounds.py cost [N]   (one rank)
+Usage: trisk_bounds.py shapes [N] | trisk_bounds.py cost [N] | trisk_bounds.py thin [N]   (one rank)
 """
 import math
 import sys
@@ -100,8 +103,71 @@ def run(p, bound):
     return abs(e - s).sum() / abs(s - base).sum(), (e.min() - base) / scale, (e.max() - base) / scale, beyond / scale
 
 
+def thin_layer(mapping, base, f0, ratio, N):
+    """A column of depth 0.5 on a layer of depth ``base``, until the waves have crossed the domain once."""
+    g = 10.0
+    topo = dl.StagTopology((N, N), stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    K, MF, R = dl.KineticEnergy(S1), dl.MassFlux(S1), dl.TriskR(T2)
+    d0, d1, dt1 = dl.ExteriorDerivative(S0), dl.ExteriorDerivative(S1), dl.ExteriorDerivative(T1)
+    h = T2.from_function(lambda x, y: base + 0.5 * max(0.0, 1 - ((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.06))
+    u, F, f = S1.zeros(), T1.zeros(), S2.from_function(lambda x, y: f0)
+    Q = dl.TriskQ(T1, bound=dl.EdgeBound.LOCAL, flux=F, depth_ratio=ratio, mass=h if ratio else None)
+    r = dl.MassFluxRatio(h, F, dl.DepthReconstruction.WENO, bound=dl.EdgeBound.POSITIVE)
+
+    def energy():
+        e = K(u)
+        e.axpy(g / 2, h)
+        return e.vec.dot(h.vec) * N * N
+
+    def tendency():
+        MF(h, u).vec.copy(F.vec)
+        B, kg = S0.zeros(), K(u)
+        kg.axpy(g, h)
+        kg.vec.copy(B.vec)
+        B.vec.scale(N * N)
+        QF = Q(dl.trisk_potential_vorticity(d1(u) + f, h, R), F)
+        return -dt1(r(F)), -(QF + r.pairing_adjoint()(d0(B)))
+
+    wave = math.sqrt(0.5 * g)
+    e0, t, end, fastest, least = energy(), 0.0, 1.25 / wave, 0.0, 1.0
+    while t < end:
+        speed = N * u.norm("max")
+        fastest = max(fastest, speed)
+        if fastest > 100:
+            break
+        dt = min(0.2 / N / wave, 0.5 / (N * 8 * max(speed, 1e-12)), end - t)
+        h0, u0 = h.copy(), u.copy()
+        for a, b in ((0, 1), (3 / 4, 1 / 4), (1 / 3, 2 / 3)):
+            kh, ku = tendency()
+            for x, k, x0 in ((h, kh, h0), (u, ku, u0)):
+                x.axpy(dt, k)
+                x.vec.scale(b)
+                x.axpy(a, x0)
+        least = min(least, h.vec.min()[1] * N * N)
+        t += dt
+    return t / end, fastest, energy() / e0 - 1, least
+
+
+def thin(N):
+    print(f"# column of depth 0.5 on a thin layer, N = {N}\n"
+          f"{'mapping':<20}{'layer':>8}{'f':>5}{'ratio':>7}{'done':>8}{'speed':>10}{'energy':>11}{'depth':>11}")
+    for name in ("straight_on_primal", "twisted_on_primal"):
+        for base in (1e-3, 1e-5):
+            for f0 in (2.0, 10.0):
+                for ratio in (0, 1, 2, 4):
+                    done, speed, e, least = thin_layer(getattr(dl.GridMapping, name)(), base, f0, ratio, N)
+                    print(f"{name:<20}{base:>8.0e}{f0:>5.0f}{ratio:>7}{done:>8.2f}{speed:>10.3g}{e:>11.1e}"
+                          f"{least:>11.1e}", flush=True)
+
+
 def main():
     mode, N = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    if mode == "thin":
+        thin(N or 16)
+        return
     for what in ("thickness", "potential vorticity"):
         if mode == "shapes":
             print(f"# {what}, rotation, N = {N or 100}\n{'bound':<22}{'L1':>10}{'min':>12}{'max':>10}{'excursion':>12}")

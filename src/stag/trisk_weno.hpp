@@ -38,9 +38,24 @@ Num weno_alpha(const Weight& g, const Num& e, const Num& tau2, WenoWeights weigh
     return weights == WenoWeights::Z ? g * (Real(1) + tau2 / (e * e)) : g / (e * e);
 }
 
+// The weights of the candidates from their linear weights g and the smoothness indicators b of the cells: alpha, whose
+// sum the result is divided by.
+struct WenoRule {
+    Real eps;
+    WenoWeights weights;
+    template <class Num, class Weight, std::size_t K>
+    std::array<Num, K> operator()(const std::array<Weight, K>& g, const std::array<Num, K>& b) const
+    {
+        const Num tau2 = weights == WenoWeights::Z ? (b[0] - b[K - 1]) * (b[0] - b[K - 1]) : b[0];
+        std::array<Num, K> a;
+        for (std::size_t k = 0; k < K; ++k) a[k] = weno_alpha(g[k], Num(eps + b[k]), tau2, weights);
+        return a;
+    }
+};
+
 // As the next function, on cells of one width.
-template <class Num>
-Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, Real eps, WenoWeights weights)
+template <class Num, class Rule>
+Num face_of_candidates(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, const Rule& rule)
 {
     if (order == 5) {
         const Num &a = q[0], &b = q[1], &c = q[2], &d = q[3], &e = q[4];
@@ -50,10 +65,7 @@ Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>&
         const Num b0 = Real(13.0 / 12) * t0 * t0 + Real(0.25) * u0 * u0;
         const Num b1 = Real(13.0 / 12) * t1 * t1 + Real(0.25) * u1 * u1;
         const Num b2 = Real(13.0 / 12) * t2 * t2 + Real(0.25) * u2 * u2;
-        const Num e0 = eps + b0, e1 = eps + b1, e2 = eps + b2;
-        const Num tau2 = weights == WenoWeights::Z ? (b0 - b2) * (b0 - b2) : b0;
-        const Num a0 = weno_alpha(Real(0.1), e0, tau2, weights), a1 = weno_alpha(Real(0.6), e1, tau2, weights),
-                  a2 = weno_alpha(Real(0.3), e2, tau2, weights);
+        const auto [a0, a1, a2] = rule(std::array<Real, 3>{0.1, 0.6, 0.3}, std::array<Num, 3>{b0, b1, b2});
         const Num p0 = (2 * p[0] - 7 * p[1] + 11 * p[2]) / Real(6);
         const Num p1 = (-1 * p[1] + 5 * p[2] + 2 * p[3]) / Real(6);
         const Num p2 = (2 * p[2] + 5 * p[3] - p[4]) / Real(6);
@@ -61,19 +73,17 @@ Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>&
     }
     const Num d0 = q[2] - q[1], d1 = q[3] - q[2];
     const Num b0 = d0 * d0, b1 = d1 * d1;
-    const Num e0 = eps + b0, e1 = eps + b1;
-    const Num tau2 = weights == WenoWeights::Z ? (b0 - b1) * (b0 - b1) : b0;
-    const Num a0 = weno_alpha(Real(1.0 / 3), e0, tau2, weights), a1 = weno_alpha(Real(2.0 / 3), e1, tau2, weights);
+    const auto [a0, a1] = rule(std::array<Real, 2>{1.0 / 3, 2.0 / 3}, std::array<Num, 2>{b0, b1});
     const Num p0 = Real(-0.5) * p[1] + Real(1.5) * p[2], p1 = Real(0.5) * p[2] + Real(0.5) * p[3];
     return (a0 * p0 + a1 * p1) / (a0 + a1);
 }
 
-// WENO reconstruction at the face between positions 2 and 3 of a line of six
+// Reconstruction from candidates, as WENO, at the face between positions 2 and 3 of a line of six
 // cells, biased to the left (upwind side 2), for any number type with
 // + - * / (the stencil representation's expressions): the order-5 (positions
 // 0 to 4) or order-3 (1 to 3) formula, assuming its positions are present, of
 // the means p of the cells of widths w (only their ratios matter), with the
-// weights that the means q give (p = q: the reconstruction; other p: its
+// weights that the rule makes of the means q (p = q: the reconstruction; other p: its
 // linearization with the weights frozen at q). A first or last cell of width
 // 0 is a point value there.
 //
@@ -85,9 +95,9 @@ Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>&
 // The linear weights give the polynomial on the whole stencil; the
 // smoothness indicators are those of Jiang and Shu, integrals over cell 2 of
 // the squared derivatives.
-template <class Num>
-Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, const std::array<Num, 6>& w, Real eps,
-               WenoWeights weights)
+template <class Num, class Rule>
+Num face_of_candidates(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, const std::array<Num, 6>& w,
+                       const Rule& rule)
 {
     const Num w12 = w[1] + w[2], w23 = w[2] + w[3], w123 = w12 + w[3];
     const Num i12 = Real(1) / w12, i23 = Real(1) / w23;
@@ -112,20 +122,29 @@ Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>&
         const Num b2 = Real(13.0 / 12) * t2 * t2 + u2 * u2;
         const Num all = w012 + w34;
         const Num g0 = w[3] * w34 / ((w012 + w[3]) * all), g2 = w12 * w012 / ((w12 + w34) * all), g1 = Real(1) - g0 - g2;
-        const Num e0 = eps + b0, e1 = eps + b1, e2 = eps + b2;
-        const Num tau2 = weights == WenoWeights::Z ? (b0 - b2) * (b0 - b2) : b0;
-        const Num a0 = weno_alpha(g0, e0, tau2, weights), a1 = weno_alpha(g1, e1, tau2, weights),
-                  a2 = weno_alpha(g2, e2, tau2, weights);
+        const auto [a0, a1, a2] = rule(std::array<Num, 3>{g0, g1, g2}, std::array<Num, 3>{b0, b1, b2});
         const Num p0 = d12(p) + s012(p) * w12, p1 = d23(p) - s123(p) * w[3], p2 = d23(p) - s234(p) * w[3];
         return p[2] + w[2] * (a0 * p0 + a1 * p1 + a2 * p2) / (a0 + a1 + a2);
     }
     const Num t0 = 2 * w[2] * d12(q), t1 = 2 * w[2] * d23(q);
     const Num b0 = t0 * t0, b1 = t1 * t1;
     const Num g0 = w[3] / w123, g1 = w12 / w123;
-    const Num e0 = eps + b0, e1 = eps + b1;
-    const Num tau2 = weights == WenoWeights::Z ? (b0 - b1) * (b0 - b1) : b0;
-    const Num a0 = weno_alpha(g0, e0, tau2, weights), a1 = weno_alpha(g1, e1, tau2, weights);
+    const auto [a0, a1] = rule(std::array<Num, 2>{g0, g1}, std::array<Num, 2>{b0, b1});
     return p[2] + w[2] * (a0 * d12(p) + a1 * d23(p)) / (a0 + a1);
+}
+
+// The two with the weights of WENO.
+template <class Num>
+Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, Real eps, WenoWeights weights)
+{
+    return face_of_candidates(order, q, p, WenoRule{eps, weights});
+}
+
+template <class Num>
+Num weno_value(int order, const std::array<Num, 6>& q, const std::array<Num, 6>& p, const std::array<Num, 6>& w, Real eps,
+               WenoWeights weights)
+{
+    return face_of_candidates(order, q, p, w, WenoRule{eps, weights});
 }
 
 // The weights of the means of 2 K cells of widths w in the value at the face

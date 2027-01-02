@@ -131,6 +131,9 @@ operators:
 - **The limited flux** (:cpp:class:`declib::LimitedFlux`): in the density, both
   fluxes, the time step (a number of a ``GlobalSpace``) and the carrier with its flux,
   through the bounds and the factors, and as ``LieOptions::flux_limiter`` in the density; ``Linearization::Approximate`` holds the factors fixed.
+- **The limited rate of a 0-form** (:cpp:class:`declib::LimitedRate`): in the 0-form, its rate, the time step, the values that
+  enter through walls and the reference state, and as ``LieOptions::rate_limiter`` in the 0-form and its exterior
+  values; ``Linearization::Approximate`` holds the factors fixed.
 - **Bounds in cells cut by walls** (:cpp:class:`declib::WallFlux`,
   :cpp:class:`declib::RatioLimitedFlux`, and ``LimitedFlux`` with ``WallFluxes``): in every
   input, the exterior values of the velocity, the density and the carrier included; a
@@ -701,7 +704,10 @@ of the limiter (piecewise; ``TriskQ::piecewise_jacobian_left()`` for the
 operator alone), and :math:`Q`'s derivative in :math:`\tilde F` is
 piecewise too, because the signs of :math:`W\tilde F` choose the upwind side.
 ``Linearization::Approximate`` freezes how far the limiter moves each edge
-value, together with the WENO weights.
+value, together with the WENO weights. With a cap of the coefficients by the
+depth (:ref:`thin layers in rotation <trisk-thin-layers>`) the mass is a fourth input of
+``TriskQ::node``. The derivatives in :math:`\tilde q` and :math:`\tilde h` are
+those of the active branch, and ``Approximate`` freezes the factors of the cap.
 
 ``MassFluxRatioPart::Gradient`` scales a straight 1-form, the factor of the
 gradient term :math:`r \odot dB` of the shallow water equations, so both

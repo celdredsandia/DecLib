@@ -697,10 +697,11 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - the volume carrier takes the path of `geometric_carrier` on mapped
      grids, and that path of a flux velocity now lowers to the stencil
      representation (both for the volume form and for plain schemes);
-   - the volume carrier with a reference state is left out (`TODO.md`);
+   - the volume carrier with a reference state is left out (added since:
+     section Q);
    - `Reconstruction::Upwind` gets no limiter in the library, so every
      bound holds for it at velocity order 2 only: its higher-order product
-     correction is not clipped (`TODO.md`).
+     correction is not clipped. *Clipped since (section Q).*
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
    and one is added; `FINDINGS.md` sections 1 and 2. *Done in pull request
@@ -981,3 +982,75 @@ decision.
   (2019): communication-efficient property preservation.
 - Kuzmin, Comput. Methods Appl. Mech. Engrg. 361 (2020): monolithic
   convex limiting.
+
+## Q. What the plan left open, one pull request each
+
+Chris, 2027-01-01: "Let's do all of them!" (the items of this plan in
+`TODO.md`).
+
+1. **The upwind reconstruction above velocity order 2.** Its face values keep
+   every bound by themselves; its product correction did not, and `FaceBound`
+   and `MixingRatio` were ignored without a reference state. The correction
+   is now clipped as that of the other reconstructions. Notes:
+   - the scheme is then nonlinear in the form, with the derivative of the
+     active branch: `is_linear_in_form()` is false for the pair, and
+     `fix_left()` and `lie_derivative()` throw. In 1D and for 1-forms, which
+     have no correction, the operator stays linear;
+   - only the correction is clipped. Clipping the face value toward the
+     upwind value, which it equals, divides one round-off by another and left
+     noise up to 1e-6 in the second derivatives.
+2. **The volume form as a carrier with a reference state.** The deviation from
+   an offset reference is reconstructed and the whole density bounded, on
+   every stencil, on mapped grids and in cells cut by walls. Notes:
+   - it is the clip of a ratio reference whose ratios are the reference's
+     densities, except for the product correction, which is that of the whole
+     density, so that without an active bound the operator is the one of the
+     reference alone;
+   - the bounds do not know the reference: strict local bounds clip a lake at
+     rest over every extremum of the bottom. `RatioBounds::SmoothExtrema`
+     keeps it where the grid resolves the extremum, with `ratio_relaxation`
+     1: centered faces need the whole curvature, the default gives half.
+3. **All neighbours of a 0-form.** `LimitedRate` (`LieOptions::rate_limiter`)
+   clips the whole of `i_X df` at a point to what the range of all its
+   neighbours allows in a step. Notes:
+   - a limiter without the time step, `|R| <= kappa sum_b |u^b| / h_b` times
+     the room in the range, was measured first: L1 0.293 on the rotation
+     against 0.283 with the step (0.358 with `Monotone`, 0.310 with
+     `SmoothExtrema`, 0.264 without a bound). It reads the velocity, holds up
+     to `1 / kappa` of the step, and gains less, so it was not built;
+   - a 0-form has no fluxes, so one factor per point is the exact clip: no
+     low-order rate, and the bounds hold for every step;
+   - exterior values count where the flow enters. Their place is found from
+     the velocity, as in the limited outflow traces of `Monotone`;
+   - with a reference state the bounds of all values need a second clip of
+     the whole rate, after that of the deviation: the reference's own step
+     can leave them.
+4. **Flux limits and face values in more places.** `FaceValue` takes what
+   flows in through walls from exterior values, and `NeighbourExtremum` and
+   `DonorCellFlux` with it; WENO uses the cells that walls cut; TENO5 and
+   limited slopes are new. Notes:
+   - the cut cells need no formula of their own: they are short cells of a line
+     of unequal ones. A face with its whole stencil beside it has order 5 there, up to
+     the wall, and the mean of two cells is left only where one cell is upwind;
+   - the distance of a face to the walls is now a table of small numbers
+     instead of a field of ones, so the compiler gives walls loops of their
+     own. WENO5 faces in a graph with the divergence: 0.51 to 0.21 ms on
+     128^2 with walls, 2.0 to 0.69 ms on periodic 32^3. The first call of a 3D graph with walls
+     takes about 1 s, its derivative and its transpose about 10 s each, as before this
+     change: no compile is slow enough to need more;
+   - multi-block grids do not exist yet (`TODO-block-structured-grids.md`, a
+     plan under review); these operators are stencils like all others there.
+5. **Nearly dry cells with rotation.** `TriskQOptions::depth_ratio` caps the
+   coefficients of the energy-conserving `TriskQ` by the depth. Notes:
+   - the cause is not `q = f/h` alone: in a pair of a thin and a deep edge it
+     multiplies the flux of the deep one, so the thin layer feels the Coriolis
+     acceleration times the ratio of the depths. A bound of `q` by its
+     neighbours cannot see that;
+   - the factor is symmetric in the pair, so the term still does no work. No
+     friction is needed, and depths that vary by less than `kappa` between
+     neighbours see no change;
+   - `QScheme::Accurate` is refused. In a small model a cap per edge kept all
+     but one run from blowing up, but the energy grew up to 17 times;
+   - with a uniform vorticity `q R h` is the same at every vertex, a tie of
+     the maximum: derivatives in the mass at a fixed `q` have a kink there,
+     those with `q = eta / R h` composed do not.

@@ -57,6 +57,7 @@ add_executable(declib_tests
   test_limiter.cpp
   test_volume_carrier.cpp
   test_zero_form_bounds.cpp
+  test_rate_limiter.cpp
   test_lie_bundles.cpp
   test_inflow.cpp
   test_wedge.cpp
@@ -107,11 +108,13 @@ add_executable(declib_tests
   test_ir.cpp
   test_kernels.cpp
   test_stencil_operator.cpp
+  test_face_values.cpp
   test_flux_limiter.cpp
   test_lie_flux_limiter.cpp
   test_wall_flux.cpp
   test_cut_cell_references.cpp
   test_adjoint_fiber_reference.cpp
+  test_upwind_limits.cpp
   test_limited_flux.cpp
   test_shared_budget.cpp
 )

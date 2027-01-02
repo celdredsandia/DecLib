@@ -275,9 +275,67 @@ vertex inside, the edge cut by an outflow wall is an upwind edge, and its
 value on the wall is extrapolated from inside: the result can leave the range
 there, as it does for the plain upwind scheme.
 
-**Recommendation.** `SmoothExtrema` for a 0-form with smooth extrema and
+**Recommendation** (without a time step). `SmoothExtrema` for a 0-form with smooth extrema and
 fronts; `Monotone` where the strict local minimum and maximum principle must
 hold in every step.
+
+### 3.3 The whole rate with the time step
+
+`LieOptions::rate_limiter` (`LimitedRate`; token `fct`, as for the densities)
+clips the whole of `L_X f` at a vertex to what the range `[m, M]` of all its
+neighbours allows in a step: `-(M - f) / dt <= L_X f <= (f - m) / dt`. `star`
+(the default) and `cube` are the neighbourhoods, `smooth` widens the range by
+the steady curvature of `f` with `r = 0.5`. The runs are those of 3.2
+(`zero-rate-*.txt`):
+
+| | Rotation L1 | min | max | excursion | Deformation L1 | min | max | excursion |
+|---|---|---|---|---|---|---|---|---|
+| no bound | 0.2644 | -8.1e-3 | 1.004 | 1.4e-2 | 0.2838 | -7.3e-3 | 1.008 | 4.6e-2 |
+| `Local`, `Star` | 0.2829 | 0 | 0.978 | 3e-18 | 0.3122 | 0 | 0.984 | 3e-18 |
+| `Local`, `Block` | 0.2742 | 0 | 0.985 | 1.0e-2 | 0.3028 | 0 | 0.989 | 2.6e-2 |
+| `SmoothExtrema`, `Star` | 0.2715 | -2.9e-4 | 0.986 | 1.3e-2 | 0.2944 | -3e-6 | 0.991 | 2.7e-2 |
+| `SmoothExtrema`, `Block` | 0.2689 | -7.9e-4 | 0.993 | 1.3e-2 | 0.2911 | -1.1e-3 | 0.996 | 2.8e-2 |
+| `FaceBound::Monotone` | 0.3580 | 0 | 0.951 | 1e-18 | 0.3758 | 0 | 0.953 | 3e-18 |
+| `FaceBound::SmoothExtrema` | 0.3096 | 0 | 0.962 | 1.2e-2 | 0.3351 | 0 | 0.957 | 2.6e-2 |
+
+- The strict bound over the star costs 7 and 10% of the L1 error, where
+  `Monotone` costs 35 and 32%. It is more accurate than
+  `FaceBound::SmoothExtrema`, which is no strict bound. (The excursion of
+  `Block` is measured against the star.)
+- The gain is that of the axes together: in 1D the star is the two neighbours
+  and the strict bound has 0.0500 on the Jiang-Shu combination after one period
+  (`Monotone`: 0.0509). `SmoothExtrema` has 0.0369 after one and 0.0693 after
+  ten (0.0374 and 0.0765).
+- At 0.95 of the full Courant number of the fastest vertex the errors of the
+  rotation are 0.289 (`Star`), 0.279 (`Block`) and 0.276 (`SmoothExtrema`):
+  the step may be as long as the low-order scheme allows.
+- On smooth data `SmoothExtrema` has the errors of the unlimited scheme to all
+  printed digits, and `Local` the orders of a strict bound, 2.4 in L1 and 1.6 in
+  the maximum norm in 1D; in 2D, where a clipped region is small, 3.2 in L1.
+- The widened bounds may pass 0 and 1 where a jump meets a resolved extremum
+  along the other axis; `lower` and `upper` stop that.
+
+**Cost** (`zero-rate-cost-2d.txt`, `zero-rate-cost-3d.txt`; WENO5-Z with a fixed epsilon, compiled kernels, one
+core, one run):
+
+| One application, ratio to no bound | 2D, 256^2 (1.0 ms) | 3D, 48^3 (3.0 ms) |
+|---|---|---|
+| `Local`, `Star` | 1.22 | 1.16 |
+| `Local`, `Block` | 1.31 | 2.24 |
+| `SmoothExtrema`, `Star` | 1.49 | 1.42 |
+| `FaceBound::Monotone` | 2.47 | 2.28 |
+| `FaceBound::SmoothExtrema` | 6.25 | 4.03 |
+
+The clip of the whole rate runs once per vertex, those of the faces once per axis and side. The ratios of the face bounds are larger than in
+3.2 because the scheme without a bound is now 2.6 times as fast as in those runs.
+
+A variant without the time step, with the bounds `kappa sum_b |u^b| / h_b`
+times `M - f` and `f - m`, was measured in a NumPy copy of these runs: 0.293
+and 0.320 with the strict star. It needs the velocity and a step below
+`1 / kappa` of the full one, so the library has the variant with the step only.
+
+**Recommendation.** `LieOptions::rate_limiter` in explicit SSP methods, and the
+face bounds where there is no step.
 
 ## 4. The flux limiter with the time step
 
@@ -393,6 +451,25 @@ the potential vorticity that `TriskQ` (`Accurate`, WENO5) moves over a uniform t
 
 The order is that of the densities in section 1. With no bound the values reach -1.2e-3 and -1.1e-3; the thickness has a layer of 0.1 below the shapes
 (the table is relative to it), so that `Positive` has nothing to do there.
+
+**Thin layers in rotation** (`trisk-thin.txt`; `trisk_bounds.py thin`): a column of depth 0.5 falls onto a thin layer, 16 x 16 cells, WENO5 depths with
+`Positive`, centred edge values of the potential vorticity with `Local`, the energy-conserving `TriskQ`, SSP-RK3 with half the admissible step. The largest speed (the
+waves have 2.2); a run stops at 100:
+
+| | `depth_ratio` 0 | 1 | 2 | 4 |
+|---|---|---|---|---|
+| `straight_on_primal`, layer 1e-3, f = 2 | stopped | 3.1 | 4.0 | 6.4 |
+| `straight_on_primal`, layer 1e-3, f = 10 | stopped | 5.7 | 4.4 | 6.3 |
+| `straight_on_primal`, layer 1e-5, f = 2 | stopped | 3.4 | 3.3 | 4.1 |
+| `straight_on_primal`, layer 1e-5, f = 10 | stopped | 8.2 | 8.8 | 4.0 |
+| `twisted_on_primal`, layer 1e-3, f = 2 | 2.9 | 3.9 | 3.5 | 3.1 |
+| `twisted_on_primal`, layer 1e-3, f = 10 | stopped | 4.0 | 3.7 | 6.4 |
+| `twisted_on_primal`, layer 1e-5, f = 2 | stopped | 3.7 | 3.2 | 5.2 |
+| `twisted_on_primal`, layer 1e-5, f = 10 | stopped | 5.5 | 3.6 | 4.4 |
+
+With the cap no depth turned negative and the energy changed by at most 3.3e-3. There is no best value between 1 and 4; 2 leaves flows alone whose
+depth varies by less than a factor of 2 from cell to cell. One application of `TriskQ` with centred edge values takes 0.18 ms instead of 0.07 to 0.09 on 128^2
+(compiled, on a busy machine).
 
 **Costs side by side** (`all-cost-*.txt`, `trisk-cost.txt`; WENO5-Z with a fixed epsilon, compiled kernels, one core of an idle machine,
 milliseconds per application, all from one build, the smallest of four rounds):

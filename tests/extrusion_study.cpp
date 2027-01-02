@@ -64,7 +64,7 @@
 //   global bounds), 01 (global bounds [0, 1], after vol), local, global, relaxed, smooth
 //   (RatioBounds), axis, star, cube (RatioNeighbourhood), fct (LieOptions::flux_limiter, densities: the
 //   bounds of these tokens inside the time step of each stage, star by default), classic, pass2, pass3, pre
-//   (its low_order_range, passes and prelimit), r=<x>
+//   (its low_order_range, passes and prelimit; for 0-forms fct is LieOptions::rate_limiter), r=<x>
 //   (ratio_relaxation), zero (jiangshu, smooth and cost: transport a
 //   straight 0-form, L_X f = i_X d f, in place of the density), u4, u6 (the velocity order) and ref, phys
 //   (IndicatorSpace::Reference or Physical). Reports L1,
@@ -273,7 +273,7 @@ struct Spec2 {
     ExtrusionScheme::Options o;
     bool mr = false;                                 // the carrier of the ratio form
     bool volume = false;                             // MixingRatio::volume()
-    bool fct = false;                                // LieOptions::flux_limiter
+    bool fct = false;                                // LieOptions::flux_limiter or rate_limiter
     LimitedFluxOptions limits;                       // its passes, prelimit and low_order_range
     bool zero = false; // transport a straight 0-form in place of the density
     Real lower = -std::numeric_limits<Real>::infinity(), upper = std::numeric_limits<Real>::infinity();
@@ -341,7 +341,17 @@ Limits limits(const Spec2& sp, const SpacePtr& V, Real dt)
 {
     Limits l;
     if (sp.volume) l.o.mixing_ratio = MixingRatio::volume(sp.lower, sp.upper);
-    if (sp.fct && !sp.zero) {
+    if (sp.fct && V->type().degree == 0) {
+        LimitedRateOptions f;
+        f.bounds = sp.o.ratio_bounds;
+        f.neighbourhood = sp.o.ratio_neighbourhood == RatioNeighbourhood::Block ? RatioNeighbourhood::Block : RatioNeighbourhood::Star;
+        f.relaxation = sp.o.ratio_relaxation;
+        f.lower = sp.lower;
+        f.upper = sp.upper;
+        l.o.rate_limiter = LimitedRate::create(V, f);
+        l.dt = std::make_shared<const Form>(l.o.rate_limiter->steps()->form(std::vector<Scalar>{dt}));
+        l.o.time_step = l.dt.get();
+    } else if (sp.fct) {
         LimitedFluxOptions f = sp.limits;
         f.bounds = sp.o.ratio_bounds;
         f.neighbourhood = sp.o.ratio_neighbourhood == RatioNeighbourhood::Block ? RatioNeighbourhood::Block : RatioNeighbourhood::Star;

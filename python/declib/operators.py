@@ -2071,7 +2071,8 @@ class ExtrusionScheme:
     switch_width : float
         Velocity scale :math:`\\delta` of a smooth switch (positive).
     bound : FaceBound
-        Limiter of the face values (every reconstruction but the centered one). See
+        Limiter of the face values (every reconstruction but the centered one) and of the product correction
+        of the velocity orders above 2. See
         :cpp:enum:`declib::FaceBound`.
     bound_kappa : float
         :math:`\\kappa \\ge 1` of a :class:`FaceBound`.
@@ -2303,14 +2304,20 @@ class ExtrusionScheme:
 
     @property
     def is_linear_in_form(self) -> bool:
-        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`; true for centered and upwind."""
-        return self.reconstruction in (Reconstruction.CENTERED, Reconstruction.UPWIND)
+        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`.
+
+        True for centered and upwind. Not for upwind with a face bound above velocity order 2, whose product correction
+        is clipped (a mixing ratio clips it too, which the scheme does not know).
+        """
+        if self.reconstruction == Reconstruction.UPWIND:
+            return self.velocity_order == 2 or self.bound == FaceBound.NONE
+        return self.reconstruction == Reconstruction.CENTERED
 
     @property
     def is_differentiable_in_form(self) -> bool:
         """Whether :math:`\\alpha \\mapsto i_X \\alpha` is differentiable with its derivative available.
 
-        True for centered and upwind, and without a face bound for the WENO family, TENO with
+        True for schemes linear in the form, and without a face bound for the WENO family, TENO with
         ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with the fixed epsilon (explicit
         or from :attr:`EpsilonScale.AUTO`) and
         without the MP clip or ``bvd``, on pencils and on the block stencils alike (the limited
@@ -2410,7 +2417,8 @@ class InteriorProduct(BilinearOperator):
     volume : bool
         The volume form as the carrier (:cpp:func:`declib::MixingRatio::volume`), instead of a
         ``carrier``: the ratio is the density of the form itself, which the scheme's
-        :class:`RatioBounds` then keep in the range of its neighbours. Not with a ``reference``.
+        :class:`RatioBounds` then keep in the range of its neighbours. With a ``reference`` (and no
+        ``reference_carrier``) the deviation from it is reconstructed and the whole density bounded.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
@@ -3474,6 +3482,15 @@ class TriskQ(BilinearOperator):
         ``Q`` is applied to. Needed with a bound; :meth:`node` takes them from its input instead.
     weno_weights : WenoWeights, default WenoWeights.JIANG_SHU
         The WENO weights, ``JIANG_SHU`` or ``Z``.
+    depth_ratio : float, default 0
+        The cap of the coefficients by the depth, for thin layers in rotation: no pair of edges accelerates the
+        fluid by more than ``depth_ratio`` times the absolute vorticity times the velocity at the other edge. It
+        changes nothing where the depths around the two edges vary by less than this factor, and ``Q`` stays
+        antisymmetric. At least 1 (2 to 4 is a good choice), or 0 for no cap; needs
+        :attr:`QScheme.ENERGY_CONSERVING`.
+    mass : Form, optional
+        The mass (twisted 2-form) of that cap, the one in the denominator of ``q``, held by reference. Needed with a
+        cap; :meth:`node` takes it as an input instead.
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -3484,7 +3501,8 @@ class TriskQ(BilinearOperator):
                  weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None,
                  weno_upwind: QWenoUpwind = QWenoUpwind.SIGN, centered_order: int = 2,
                  bound: EdgeBound | EdgeBoundOptions = EdgeBound.NONE, flux: Form | None = None,
-                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU, depth_ratio: float = 0.0,
+                 mass: Form | None = None):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -3495,12 +3513,15 @@ class TriskQ(BilinearOperator):
         self.bound = bound
         self._velocity = velocity
         self._flux = flux
+        self.depth_ratio = depth_ratio
+        self._mass = mass
         self._star = star
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
                                   star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
                                   [r._impl for r in (open or [])], weno_upwind.value, centered_order,
-                                  _edge_bound(bound), flux._impl if flux is not None else None, weno_weights.value)
+                                  _edge_bound(bound), flux._impl if flux is not None else None, weno_weights.value,
+                                  depth_ratio, mass._impl if mass is not None else None)
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -3509,9 +3530,9 @@ class TriskQ(BilinearOperator):
         return qe
 
     def linearization(self, q: Form, F: Form) -> LinearOperator:
-        """``p -> Q(p) F`` with the WENO weights and the blends of the bound frozen at ``q``.
+        """``p -> Q(p) F`` with the WENO weights, the blends of the bound and the factors of the cap frozen at ``q``.
 
-        ``fix_right(F)`` for the centered and APVM edge values without a bound.
+        ``fix_right(F)`` for the centered and APVM edge values without a bound and a cap.
         """
         return _Wrapped(self.left, self.range, _core.trisk_q_linearization(self._impl, q._impl, F._impl))
 
@@ -3520,12 +3541,12 @@ class TriskQ(BilinearOperator):
 
         Mirror of :cpp:func:`declib::TriskQ::exact_jacobian_left`. For the WENO edge values the
         nonlinear weights are differentiated (the velocity is held); for the centered and APVM edge values it is :meth:`linearization`.
-        With a bound the derivative is piecewise: use :meth:`piecewise_jacobian_left`.
+        With a bound or a cap the derivative is piecewise: use :meth:`piecewise_jacobian_left`.
         """
         return _Wrapped(self.left, self.range, _core.trisk_q_exact_jacobian_left(self._impl, q._impl, F._impl))
 
     def piecewise_jacobian_left(self, q: Form, F: Form) -> LinearOperator:
-        """``p -> d/dq (Q(q) F) p``: :meth:`exact_jacobian_left`, or with a bound that of the active branch."""
+        """``p -> d/dq (Q(q) F) p``: :meth:`exact_jacobian_left`, or with a bound or a cap that of the active branch."""
         return _Wrapped(self.left, self.range, _core.trisk_q_piecewise_jacobian_left(self._impl, q._impl, F._impl))
 
     def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
@@ -3536,7 +3557,15 @@ class TriskQ(BilinearOperator):
         impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
         return None if impl is None else _Wrapped(self.range, self.range, impl)
 
-    def node(self, q, F, u):
+    def mass_derivative(self, q: Form, F: Form) -> LinearOperator | None:
+        """The derivative of ``Q(q) F`` in the ``mass`` of the cap at a fixed ``q``, of the active branch.
+
+        ``None`` without a cap.
+        """
+        impl = _core.trisk_q_mass_derivative(self._impl, q._impl, F._impl)
+        return None if impl is None else _Wrapped(self._mass.space, self.range, impl)
+
+    def node(self, q, F, u, h=None):
         """``Q(q; u) F`` as a node of expression graphs, with the velocity ``u`` as an input.
 
         Mirror of :cpp:func:`declib::TriskQ::node` with this operator's options (its ``velocity`` is not
@@ -3545,13 +3574,17 @@ class TriskQ(BilinearOperator):
         are differentiated, :meth:`exact_jacobian_left`); in ``u``
         :meth:`velocity_derivative` for APVM and WENO with :attr:`QWenoUpwind.SMOOTH`, zero for WENO with
         :attr:`QWenoUpwind.SIGN` (derivatives of the active branch). With a bound its upwind sides come from
-        ``F``, and the derivatives in ``q`` and ``F`` are those of the active branch. With the compiled
-        evaluation the node runs as a generated kernel.
+        ``F``, and the derivatives in ``q`` and ``F`` are those of the active branch. With a cap
+        (``depth_ratio``) the mass ``h`` is the fourth input, and the derivatives in ``q`` and ``h`` are those of
+        the active branch. With the compiled evaluation the node runs as a generated kernel.
         """
         from declib.composed import Expr
 
-        impl = _core.trisk_q_node(self._impl, q._impl, F._impl, u._impl)
-        return Expr._make(impl, self.range, (self,) + q._refs + F._refs + u._refs)
+        if (h is None) != (self.depth_ratio == 0):
+            raise TypeError("the mass h is an input of the node with a cap by the depth, and only then")
+        impl = _core.trisk_q_node(self._impl, q._impl, F._impl, u._impl, h._impl if h is not None else None)
+        refs = (self,) + q._refs + F._refs + u._refs + (h._refs if h is not None else ())
+        return Expr._make(impl, self.range, refs)
 
 
 def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
@@ -4071,7 +4104,7 @@ def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> Linear
 
     ``X`` is as for :class:`InteriorProduct`. The scheme must be linear in the
     form (centered or upwind, see :attr:`ExtrusionScheme.is_linear_in_form`);
-    use :class:`LieDerivative` for WENO. Mirror of :cpp:func:`declib::lie_derivative`.
+    use :class:`LieDerivative` for WENO and for limited schemes. Mirror of :cpp:func:`declib::lie_derivative`.
     """
     return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, *scheme._args()))
 
@@ -4161,15 +4194,21 @@ class LieDerivative(NonlinearOperator):
         One kernel pass for an offset reference on scalar :math:`n`-forms, as for :class:`InteriorProduct`.
     volume : bool
         The volume form as the carrier, as for :class:`InteriorProduct`: local bounds of the density
-        :math:`L_X` transports. Not with a ``carrier``, ``density`` or ``reference``.
+        :math:`L_X` transports. Not with a ``carrier`` or ``density``.
     flux_limiter : ~declib.limiters.LimitedFlux, optional
         Limit the scheme's flux inside a time step (:cpp:member:`declib::LieOptions::flux_limiter`): an Euler
         step of the size ``time_step``, and every SSP Runge-Kutta method made of such steps, keeps the bounds
         of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
         ``X`` a flux; not with a ``carrier`` or ``volume``. With a ``reference`` the bounds are those of the
         deviation from it.
+    rate_limiter : ~declib.limiters.LimitedRate, optional
+        For 0-forms, limit the whole of :math:`L_X f` at each point inside a time step
+        (:cpp:member:`declib::LieOptions::rate_limiter`): an Euler step of the size ``time_step``, and every SSP
+        Runge-Kutta method made of such steps, keeps the values in the range around each point, for any scheme and any
+        step. Values that enter through a wall count there. With a ``reference`` the local bounds are those of the
+        deviation from it.
     time_step : float or Form, optional
-        The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
+        The step for ``flux_limiter`` or ``rate_limiter``, a number or a form of its ``steps``, held by reference: the attribute
         ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.
     moving_volume : bool
         With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
@@ -4185,14 +4224,17 @@ class LieDerivative(NonlinearOperator):
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
                  reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
-                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2):
+                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2,
+                 rate_limiter=None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self.flux_limiter = flux_limiter
-        if flux_limiter is not None and time_step is not None and not isinstance(time_step, Form):
-            time_step = flux_limiter.steps.form([time_step])
+        self.rate_limiter = rate_limiter
+        limiter = flux_limiter if flux_limiter is not None else rate_limiter
+        if limiter is not None and time_step is not None and not isinstance(time_step, Form):
+            time_step = limiter.steps.form([time_step])
         self.time_step = time_step
         self._carrier = carrier
         self.volume = bool(volume)
@@ -4209,7 +4251,7 @@ class LieDerivative(NonlinearOperator):
                                          else None, reference_face_order, reference_single_pass, bool(volume),
                                          flux_limiter._impl if flux_limiter is not None else None,
                                          time_step._impl if time_step is not None else None, bool(moving_volume),
-                                         gradient_order)
+                                         gradient_order, rate_limiter._impl if rate_limiter is not None else None)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

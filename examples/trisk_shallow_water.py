@@ -10,7 +10,8 @@ B = (K + g h) / |c| and r the MassFluxRatio of the depth reconstruction
 energy for every depth reconstruction and wall closure; RK4 keeps it to
 time-stepping error. Mass and total circulation are exact, and q = 1 stays
 1 with the centred depth. The last runs let a column fall onto a thin layer,
-with and without bounds of the thickness and the potential vorticity. See trisk_shallow_water.cpp for the C++ version
+with and without bounds of the thickness and the potential vorticity, and on a
+fast rotating plane with and without a cap of the Coriolis term by the depth. See trisk_shallow_water.cpp for the C++ version
 with more runs.
 """
 
@@ -111,8 +112,12 @@ def run(mapping, walls, rec, q_one, label, N=12, steps=40):
     return ok
 
 
-def thin_layer(bounded, label, N=16):
-    """A column of fluid falls onto a layer a thousandth as deep (SSP-RK3); returns the smallest depth."""
+def thin_layer(bounded, label, N=16, f0=2.0, depth_ratio=0.0):
+    """A column of fluid falls onto a layer a thousandth as deep (SSP-RK3).
+
+    Returns the smallest depth and whether the run reached its end: without bounds the depth turns negative, and in
+    fast rotation the fluid speeds up without limit.
+    """
     topo = dl.StagTopology((N, N), stencil_width=3)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.twisted_on_primal())
     S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
@@ -121,10 +126,11 @@ def thin_layer(bounded, label, N=16):
     d0, d1, dt1 = dl.ExteriorDerivative(S0), dl.ExteriorDerivative(S1), dl.ExteriorDerivative(T1)
     h = T2.from_function(lambda x, y: 1e-3 + 0.5 * max(0.0, 1 - ((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.06))
     u, F = S1.zeros(), T1.zeros()
-    f = S2.from_function(lambda x, y: 2.0)
+    f = S2.from_function(lambda x, y: f0)
     depth_bound = dl.EdgeBound.POSITIVE if bounded else dl.EdgeBound.NONE
     # The signs of the flux give the upwind sides of the bound of q.
-    Q = dl.TriskQ(T1, bound=dl.EdgeBound.LOCAL, flux=F) if bounded else dl.TriskQ(T1)
+    Q = (dl.TriskQ(T1, bound=dl.EdgeBound.LOCAL, flux=F, depth_ratio=depth_ratio, mass=h if depth_ratio else None)
+         if bounded else dl.TriskQ(T1))
     r = dl.MassFluxRatio(h, F, dl.DepthReconstruction.WENO, bound=depth_bound)
 
     def tendency():
@@ -138,7 +144,7 @@ def thin_layer(bounded, label, N=16):
         return -dt1(r(F)), -(QF + r.pairing_adjoint()(d0(B)))
 
     m0, t, end, least = h.vec.sum(), 0.0, 1.25 / math.sqrt(0.5 * g), 1.0
-    while t < end and least >= -1e-12:
+    while t < end and least >= -1e-12 and N * u.norm("max") < 100:
         # kappa dt (volume out of a cell) <= its measure with a margin of 2: four edges, kappa = 2.
         dt = min(0.2 / N / math.sqrt(0.5 * g), 0.5 / (N * N * 2 * 4 * max(u.norm("max"), 1e-12)), end - t)
         h0, u0 = h.copy(), u.copy()
@@ -152,7 +158,7 @@ def thin_layer(bounded, label, N=16):
         t += dt
     dm = abs(h.vec.sum() - m0) / m0
     print(f"{label:<44} mass {dm:.1e}  smallest depth {least:.1e}" + ("  (stopped)" if t < end else ""))
-    return least
+    return least, t >= end
 
 
 m2, m1 = dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()
@@ -162,8 +168,10 @@ ok = all([
     run(m2, True, C, True, "straight_on_primal box, q = 1"),
     run(m1, True, C, True, "twisted_on_primal box, wall closure, q = 1"),
     run(m2, True, W, False, "straight_on_primal box, WENO5 depth"),
-    thin_layer(False, "thin layer, WENO5 depth without bounds") < 0,
-    thin_layer(True, "thin layer, bounds of h and q") > -1e-12,
+    thin_layer(False, "thin layer, WENO5 depth without bounds")[0] < 0,
+    thin_layer(True, "thin layer, bounds of h and q")[0] > -1e-12,
+    not thin_layer(True, "thin layer, fast rotation, bounds", f0=10.0)[1],
+    thin_layer(True, "thin layer, fast rotation, bounds and cap", f0=10.0, depth_ratio=2.0)[1],
 ])
 if not ok:
     print("a conserved quantity drifted")
