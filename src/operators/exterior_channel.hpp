@@ -41,6 +41,21 @@ public:
     [[nodiscard]] virtual Mat through_exterior(const ReadsExterior& A, MatType type) const = 0;
 };
 
+// A map that may derive natural boundary data of its result from the owned values of its input (the derivatives of a
+// node that computes data of its result). The product of its matrix with that of a map that reads such data leaves
+// their part out as well; here the whole product is probed instead (LinearOperator::assemble()).
+class InjectsData {
+public:
+    virtual ~InjectsData() = default;
+    [[nodiscard]] virtual bool injects_data() const = 0;
+};
+
+[[nodiscard]] inline bool injects_data(const LinearOperator& A)
+{
+    const auto* a = dynamic_cast<const InjectsData*>(&A);
+    return a && a->injects_data();
+}
+
 // What the matrix product of A and B lacks (above); null for nothing.
 [[nodiscard]] inline Mat exterior_product(const LinearOperator& A, const LinearOperator& B, MatType type)
 {

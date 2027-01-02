@@ -5,7 +5,6 @@
 #pragma once
 
 #include <memory>
-#include <vector>
 #include <string>
 
 #include "declib/forms/form.hpp"
@@ -14,6 +13,8 @@
 #include "declib/operators/nonlinear_operator.hpp"
 
 namespace declib {
+
+class StencilOperator;
 
 /// @brief How SkewLieDerivative takes inflow data on non-periodic boundaries.
 enum class SkewInflow {
@@ -170,13 +171,6 @@ public:
     /// @endcond
 
 private:
-    struct BoundaryCell {
-        int local;  // index in the ghosted local vector
-        Real d;     // (A_E)_ii
-        Real m;     // |M_ii|
-        bool in;    // inflow cell
-    };
-
     SkewLieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme,
                       SkewInflow inflow);
     void build_closure(const Form& X, const std::shared_ptr<const InteriorScheme>& scheme, const OpPtr& A0,
@@ -188,7 +182,8 @@ private:
     OpPtr linear_;
     Form B_;
     Form inflow_mask_;
-    std::vector<BoundaryCell> cells_; // owned cells in the boundary
+    Form diagonal_; // of A_E, on the cells in the boundary
+    std::shared_ptr<const StencilOperator> sat_, data_; // the inflow data's part (inflow_data())
 };
 
 } // namespace declib

@@ -41,9 +41,9 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 
 | Category | Now | Next | Later | New | Fix |
 |---|---|---|---|---|---|
-| [1. Code generation](#1-code-generation) |  | 2 | 5 | 3 | 4 |
-| [2. Performance](#2-performance) |  | 3 | 12 |  | 15 |
-| [3. Hodge stars](#3-hodge-stars) |  | 7 | 16 | 10 | 13 |
+| [1. Code generation](#1-code-generation) |  | 2 | 4 | 2 | 4 |
+| [2. Performance](#2-performance) |  | 3 | 13 |  | 16 |
+| [3. Hodge stars](#3-hodge-stars) |  | 8 | 16 | 11 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
 | [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 16 | 11 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
@@ -110,14 +110,9 @@ boundary stars with several entries per row. The items below are what the audit 
   `plans/TODO-remaining-stencil-pieces.md`, sections C to E): block, directional
   and sector stencils next to walls and cut cells (a statement per class of
   a face times every cell of its block is too large to generate; tables of
-  weights per class would do), the closures of dual-hosted forms at walls,
-  the opt-in matrix-free Galerkin mass matrix, the penalties and inflow
-  data of `SkewLieDerivative`, and the derivatives of the TRiSK closures
-  applied on their own. `plans/TODO-remaining-stencil-pieces.md` says how each
-  of them goes.
-- **New: data parts in the user stencil language.** `StencilOperator` reads
-  natural boundary data, exterior values, tables and sums over the grid; it
-  cannot write natural data yet (the internal statements can).
+  weights per class would do), and the opt-in matrix-free Galerkin mass
+  matrix. `plans/TODO-remaining-stencil-pieces.md` says how each of them
+  goes.
 - **New: MLIR and XLA.** The xDSL `stencil` dialect as an exchange format
   or backend, LAPIS as an emitter of Kokkos source, a JAX export as an
   independent oracle for derivatives. Left out of the plan by Chris; its

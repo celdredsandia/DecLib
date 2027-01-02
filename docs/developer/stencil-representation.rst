@@ -708,9 +708,22 @@ the sums of the terms that carry data (values whose steps write data parts,
 constant parameters with natural data, arguments and parameters the caller
 can change, opaque values), kept only when one of those terms carries
 natural data, and their exterior statements the sums of the exterior values
-(`Exterior values`_). Matrices hold owned values only: the assembly inlines
-the owned statements, and the data parts and exterior values are not part
-of a matrix.
+(`Exterior values`_). Matrices hold owned values only: the data parts and
+exterior values of the argument and of the result are not part of a matrix.
+
+Natural data that one node computes from the values of its inputs and
+another one reads (``NaryOperator::injects_data()``: a closure at a wall,
+then :math:`d`) are different, since the result depends on the argument's own
+values through them. The generated assembly therefore reads them from the
+statements that write them (``MemberData::join()``, as fused kernels do)
+before it inlines the owned statements, and cuts reads that then go beyond the
+ghost layers off at the ghosted box: they hold next to a wall, on the rank
+there. A product of the two nodes' matrices
+leaves them out, so a block with such a path (``data_paths()`` in
+``src/operators/composed.cpp``) takes the generated assembly also with
+node-by-node evaluation, and the probe of its action where that has no
+statements; a product of two operators written with ``*`` is probed too
+(``detail::InjectsData``).
 
 One value joins the two: the exterior values of :math:`d\alpha` beside a
 wall are differences with :math:`\alpha`'s own values on the cells in the
@@ -990,6 +1003,11 @@ always in the domain) or left unguarded for ``Beyond::NaturalData``,
 held form (``Program::add_held_form``), ``table()`` and ``combine()`` are
 ``Table`` and ``Dot`` nodes, the ``grid_`` functions are entries of
 ``Step::reductions``, and the strata left unassigned get zero statements.
+``write_data()`` collects the values for each wall; at the end they become
+one statement per stratum on the elements outside the domain
+(``Region::Outside`` with ``DataWrite::faces``), the sum over the walls of the
+value under a guard of the element one step back along the wall's axis, which
+lies in the domain beyond that wall only.
 The definition runs again on every lowering.
 
 The operator keeps one graph of its own, a single node whose operator
@@ -1010,7 +1028,7 @@ tangent takes their tangents along in order, and the adjoint gathers the
 scalars' covectors from the last to the first, each from the statements and
 the terms of the later reductions that read it.
 The structure (``is_linear_in``, ``is_affine``, ``depends_on``, piecewise
-inputs, inputs whose data are read, inputs that enter through reductions)
+inputs, inputs whose data are read, inputs that the data of the result depend on, inputs that enter through reductions)
 comes from a degree analysis of the statements, made once at
 ``create()`` on a throwaway graph.
 
@@ -1289,7 +1307,11 @@ program, with them.
 A step still starts a new group when the data it reads are summed over the
 ranks, lie on the first layer alone or are those of
 ``Region::Kind::ExteriorBoundary``, when the step that writes them stores values
-first, and when the step itself stores values. An evaluation that keeps the value of
+first, and when the step itself stores values. So does a step that writes
+exterior values on the whole ghosted box (``Region::Kind::Exterior``) from a value
+of the group that reads beside its point: on the outermost ghost layer these
+reads would lie beyond the box, while the stored value comes from the rank that
+owns the cell. An evaluation that keeps the value of
 every node (at the state of a linearization, for example) runs the steps one by
 one, as they were before the rewrite (``CompiledProgram::separate``).
 

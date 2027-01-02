@@ -356,8 +356,14 @@ bool lower_subgraph(NodeBuilder& b, const ComposedOperator& G, std::string* why)
         NodeBuilder nb(p, s.inputs, s.output);
         if (!lower_node(nb, n)) return refuse(n.name + " is opaque");
         if (nb.stored()) return refuse(n.name + " computes values into storage first");
+        const bool is_output = static_cast<int>(i) == g.outs.front();
         for (const auto& st : nb.statements())
-            if (st.region.kind != Region::Kind::Owned) return refuse(n.name + " writes data");
+            if (st.region.kind != Region::Kind::Owned && !(is_output && st.region.kind == Region::Kind::Outside))
+                return refuse(n.name + " writes data");
+        if (is_output) {
+            // The boundary data of the graph's value; no other node has some.
+            b.set_data_write(nb.data_write());
+        }
         s.lowered = true;
         s.statements = nb.statements();
         for (const auto& r : nb.reductions()) reductions.push_back(r);
