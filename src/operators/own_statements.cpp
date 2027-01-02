@@ -318,9 +318,12 @@ bool lower_data_transpose(const ExprNode& node, int s, ir::NodeBuilder& b)
     const auto adjoint = derivative_node(n, s, Linearization::Exact, true);
     std::vector<int> inputs;
     for (int r = 0; r + 1 < b.inputs(); ++r) inputs.push_back(b.input(r));
-    // The point in input s, which nothing reads.
+    // The point in input s, whose values nothing reads. It has data: a field without them would read as zero beyond the
+    // walls, and the derivative in them be lost.
     const SpacePtr& V = node.inputs[static_cast<std::size_t>(s)]->space;
-    inputs.insert(inputs.begin() + s, b.program().add_temporary(V, "the argument of " + node.name));
+    const int point = b.program().add_temporary(V, "the argument of " + node.name);
+    b.program().set_exterior(point, ir::Exterior::Data);
+    inputs.insert(inputs.begin() + s, point);
     inputs.push_back(b.input(b.inputs() - 1));
     ir::NodeBuilder a(b.program(), inputs, b.output());
     if (!adjoint->nary->lower(a)) return b.refuse(a.why().empty() ? node.name + " has no adjoint statements" : a.why());

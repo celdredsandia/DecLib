@@ -8,6 +8,7 @@
 #include <petscdmstag.h>
 
 #include "declib/geometry/geometry.hpp"
+#include "declib/operators/closed_walls.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
@@ -112,7 +113,7 @@ std::array<int, 3> along(int b, int k) { return Cells::along(b, k); }
 
 } // namespace
 
-WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
+WallFlux::WallFlux(SpacePtr density, int points, const ClosedWalls* closed) : density_(std::move(density))
 {
     const std::string who = "WallFlux";
     const Cells c(density_, who);
@@ -203,7 +204,8 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
 
     // The flux out of the cut cells across b: of the density from (X, its density outside, its flux t, itself), or of
     // the volume from (X, a density with exterior values where the walls are open).
-    const auto passing = [c, walls, axes](int b, bool volume) {
+    // Nothing through the walls that the coefficient marks, if there is one.
+    const auto passing = [c, walls, axes, closed = closed != nullptr](int b, bool volume) {
         return [=](Stencil& s) {
             const WallAxis& W = *walls[static_cast<std::size_t>(b)];
             const int like = volume ? 1 : 3;
@@ -232,20 +234,23 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
                 return sm::select(-U, volume ? U : U * s.read(1, c.cell()), leaving);
             };
             const StencilValue zero = s.constant(0);
-            s.assign(c.cell(), sm::select(s.has_exterior(like) - 0.5,
-                                          sm::select(s.table(b, W.here[0]) - 0.5, side(0),
-                                                     sm::select(s.table(b, W.here[1]) - 0.5, side(1), zero)),
-                                          zero));
+            const StencilValue open = sm::select(s.has_exterior(like) - 0.5,
+                                                 sm::select(s.table(b, W.here[0]) - 0.5, side(0),
+                                                            sm::select(s.table(b, W.here[1]) - 0.5, side(1), zero)),
+                                                 zero);
+            s.assign(c.cell(), closed ? sm::select(s.coefficient_exterior(0, c.cell()) - 0.5, zero, open) : open);
         };
     };
     std::vector<std::shared_ptr<const Form>> to_reference;
     if (mapped) to_reference.push_back(detail::exterior_reference_volumes(density_));
     for (int b : axes_) {
         const std::string at = " across axis " + std::to_string(b);
+        std::vector<std::shared_ptr<const Form>> marks;
+        if (closed) marks.push_back(closed->marks(density_, b));
         outside_.push_back(StencilOperator::create({density_}, density_, outside(b), "density outside the wall" + at, to_reference));
         flux_.push_back(StencilOperator::create({flux_space_, density_, flux_space_, density_}, density_, passing(b, false),
-                                                "wall flux" + at));
-        volume_.push_back(StencilOperator::create({flux_space_, density_}, density_, passing(b, true), "wall volume flux" + at));
+                                                "wall flux" + at, marks));
+        volume_.push_back(StencilOperator::create({flux_space_, density_}, density_, passing(b, true), "wall volume flux" + at, marks));
     }
 
     // The volumes of the cut cells' parts outside, as owned values.
@@ -272,9 +277,10 @@ WallFlux::WallFlux(SpacePtr density, int points) : density_(std::move(density))
     }
 }
 
-std::shared_ptr<const WallFlux> WallFlux::create(const SpacePtr& density, int outflow_points)
+std::shared_ptr<const WallFlux> WallFlux::create(const SpacePtr& density, int outflow_points,
+                                                 const std::shared_ptr<const ClosedWalls>& closed)
 {
-    return std::shared_ptr<const WallFlux>(new WallFlux(density, outflow_points));
+    return std::shared_ptr<const WallFlux>(new WallFlux(density, outflow_points, closed.get()));
 }
 
 std::vector<Expr> WallFlux::through(const Expr& X, const Expr& alpha, const Expr& t, const Expr& open) const

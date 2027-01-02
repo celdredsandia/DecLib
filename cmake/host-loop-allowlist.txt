@@ -38,6 +38,7 @@ src/stag/diamond_average.hpp 1 setup averages of a metric over the support of a 
 src/stag/metric_averaged.cpp 1 setup start vector of an eigenvalue estimate
 src/stag/reference_grid.hpp 4 setup integrals of functions given in coordinates (from_function) and interpolation
 src/stag/trisk.cpp 1 setup cell measures of the TRiSK weights
+src/operators/closed_walls.cpp 1 setup marks of the cells at closed walls, from a function given in coordinates
 src/operators/hodge_star.cpp 6 setup factors of the diagonal and SBP stars
 src/operators/linear_operator.cpp 1 setup matrix of a diagonal operator
 src/operators/composed_functional.cpp 1 setup matrix of a diagonal operator

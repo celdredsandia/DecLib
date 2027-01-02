@@ -11,6 +11,7 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/operators/closed_walls.hpp"
 #include "declib/operators/composed.hpp"
 #include "declib/operators/hodge_star.hpp"
 #include "declib/operators/interior_product.hpp"
@@ -455,6 +456,16 @@ struct LieOptions {
      * Without divergence the two are the same.
      */
     bool moving_volume = true;
+    /**
+     * @brief Walls that nothing passes, or null: beyond them the scheme reads the form continued from inside
+     *        (ClosedWalls::continued()) in the place of its exterior values, and no density leaves or enters there.
+     *
+     * Without it every wall takes inflow data once the form has exterior values. On forms in cells cut by walls it also closes
+     * the cells' boundaries in the walls when the form has no exterior values. Not with a reference state.
+     * The velocity along the wall still comes from the vector field: give it exterior values, or the scheme takes the nearest
+     * one inside there, and is first order for 0-forms and densities and inconsistent for 1-forms.
+     */
+    std::shared_ptr<const ClosedWalls> closed_walls;
 };
 
 /**
@@ -530,6 +541,7 @@ struct LieOptions {
  * extrapolated from inside on outflow faces, and d alpha reads the trace of
  * alpha from the data there. The error on the cut cells is first order
  * relative to the values of k-forms, k >= 1 (zeroth for upwind).
+ * LieOptions::closed_walls closes walls that nothing passes without data.
  * apply() is then affine in \f$\alpha\f$; jacobian() (with the weights frozen
  * at \f$\alpha\f$ and its exterior values) is its linear part.
  *
@@ -801,6 +813,8 @@ private:
     // divergence of the limited fluxes
     // through the faces and the walls (WallFlux), and the forms it needs.
     [[nodiscard]] bool limits_cut_cells() const;
+    // alpha continued beyond LieOptions::closed_walls, if there are any.
+    [[nodiscard]] Expr continued(const Expr& alpha) const;
     void prepare_cut_cells();
     [[nodiscard]] Expr limited_divergence(const Expr& x, const Expr& alpha, bool picard) const;
     void refresh_velocity() const;

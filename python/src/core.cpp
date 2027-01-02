@@ -248,6 +248,10 @@ struct PyRatioLimitedFlux {
     std::shared_ptr<const RatioLimitedFlux> p;
 };
 
+struct PyClosedWalls {
+    std::shared_ptr<const ClosedWalls> p;
+};
+
 struct PyWallFlux {
     std::shared_ptr<const WallFlux> p;
 };
@@ -2204,13 +2208,24 @@ PYBIND11_MODULE(_core, m)
                               const std::optional<PyExpr>& flux, const std::optional<PyExpr>& carrier, const WallFluxes& walls) {
             return fluxes_tuple((*L.p)(alpha.e, high.e, flux_carrier(flux, carrier), walls));
         });
+    py::class_<PyClosedWalls>(m, "ClosedWalls")
+        .def(py::init([](const PyManifold& M, const std::optional<py::function>& closed) {
+            if (!closed) return PyClosedWalls{ClosedWalls::create(M.p)};
+            return PyClosedWalls{ClosedWalls::create(M.p, [f = *closed](int axis, int side, std::span<const Real> x) {
+                return f(axis, side, py::tuple(py::cast(std::vector<Real>(x.begin(), x.end())))).cast<bool>();
+            })};
+        }))
+        .def("axes", [](const PyClosedWalls& W) { return W.p->axes(); })
+        .def("continued", [](const PyClosedWalls& W, const PyExpr& alpha, bool physical, bool held) {
+            return PyExpr{W.p->continued(alpha.e, physical, held ? Linearization::Approximate : Linearization::Exact)};
+        });
     py::class_<WallFluxes>(m, "WallFluxes")
         .def("axes", [](const WallFluxes& w) { return w.axes; })
         .def("high", [](const WallFluxes& w) { return expressions(w.high); })
         .def("carrier", [](const WallFluxes& w) { return expressions(w.carrier); });
     py::class_<PyWallFlux>(m, "WallFlux")
-        .def(py::init([](const PySpace& density, int outflow_points) {
-            return PyWallFlux{WallFlux::create(density.p, outflow_points)};
+        .def(py::init([](const PySpace& density, int outflow_points, const PyClosedWalls* closed) {
+            return PyWallFlux{WallFlux::create(density.p, outflow_points, closed ? closed->p : nullptr)};
         }))
         .def("axes", [](const PyWallFlux& W) { return W.p->axes(); })
         .def("node", [](const PyWallFlux& W, const PyExpr& X, const PyExpr& alpha, const PyExpr& t) {
@@ -2673,8 +2688,10 @@ PYBIND11_MODULE(_core, m)
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
                          const PyForm* face_values, int face_order, bool single_pass, bool volume,
-                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume, int gradient_order) {
+                         const PyLimitedFlux* flux_limiter, const PyForm* time_step, bool moving_volume, int gradient_order,
+                         const PyClosedWalls* closed_walls) {
             LieOptions o;
+            if (closed_walls) o.closed_walls = closed_walls->p;
             o.gradient_order = gradient_order;
             if (flux_limiter) o.flux_limiter = flux_limiter->p;
             std::shared_ptr<Form> dt = time_step ? time_step->p : nullptr;
@@ -2709,7 +2726,8 @@ PYBIND11_MODULE(_core, m)
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
              py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
              py::arg("single_pass") = true, py::arg("volume") = false, py::arg("flux_limiter") = nullptr,
-             py::arg("time_step") = nullptr, py::arg("moving_volume") = true, py::arg("gradient_order") = 2)
+             py::arg("time_step") = nullptr, py::arg("moving_volume") = true, py::arg("gradient_order") = 2,
+             py::arg("closed_walls") = nullptr)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values, L.time_step}); })

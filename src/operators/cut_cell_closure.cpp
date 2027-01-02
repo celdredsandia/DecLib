@@ -208,9 +208,10 @@ struct Piece {
 };
 
 // base(stratum, component), or zero, plus where input 0 has exterior values the sum over the walls that cut the cells of
-// piece(p, component), for each stratum of the range.
+// piece(p, component), for each stratum of the range. Without `flagged` always the sum: of pieces that are linear in the exterior
+// values, and zero without them. A graph takes the derivative of a linear node at the zero form, where the flag is off.
 void at_pieces(Stencil& s, const std::vector<Axis>& axes, const std::function<StencilValue(const Piece&, int)>& piece,
-               const std::function<StencilValue(unsigned, int)>& base = {})
+               const std::function<StencilValue(unsigned, int)>& base = {}, bool flagged = true)
 {
     const int n = s.dimension();
     const StencilValue zero = s.constant(0);
@@ -224,7 +225,7 @@ void at_pieces(Stencil& s, const std::vector<Axis>& axes, const std::function<St
                 sum += sm::select(s.table(nu, W.here[0]) - 0.5, at(0),
                                   sm::select(s.table(nu, W.here[1]) - 0.5, at(1), zero));
             }
-            const StencilValue closure = sm::select(s.has_exterior(0) - 0.5, sum, zero);
+            const StencilValue closure = flagged ? sm::select(s.has_exterior(0) - 0.5, sum, zero) : sum;
             s.assign(row, base ? base(row, c) + closure : closure, c);
         }
 }
@@ -493,7 +494,7 @@ bool has_cut_cell_closure(const FormSpace& space)
     return has_cut_cells(space) && M.topology().stencil_width() >= 3 && grids_of(M.geometry());
 }
 
-Expr cut_cell_fluxes(const Expr& X, const Expr& alpha, const Expr& t, const InteriorScheme& scheme)
+Expr cut_cell_fluxes(const Expr& X, const Expr& alpha, const Expr& t, const InteriorScheme& scheme, const ClosedWalls* closed)
 {
     const FormSpace& V = *alpha.space();
     const int n = V.manifold().dimension();
@@ -504,9 +505,17 @@ Expr cut_cell_fluxes(const Expr& X, const Expr& alpha, const Expr& t, const Inte
     const bool linear = e && e->options().reconstruction == Reconstruction::Upwind;
     // Densities per physical volume of the values outside, on a mapped geometry.
     const bool physical = e && e->options().geometric_carrier && V.type().degree == n && stag::reference_geometry(V.manifold().geometry());
-    std::vector<std::shared_ptr<const Form>> to_reference;
-    if (physical) to_reference.push_back(exterior_reference_volumes(V.manifold().space(n, Orientation::Twisted)));
-    const auto statements = [axes, index = u.index, linear, physical](Stencil& s) {
+    std::vector<std::shared_ptr<const Form>> coefficients;
+    if (physical) coefficients.push_back(exterior_reference_volumes(V.manifold().space(n, Orientation::Twisted)));
+    // By axis, the coefficient that marks its closed walls.
+    std::array<int, 3> marks{-1, -1, -1};
+    const bool densities = V.type().degree == n;
+    if (closed)
+        for (int a : closed->axes()) {
+            marks[static_cast<std::size_t>(a)] = static_cast<int>(coefficients.size());
+            coefficients.push_back(closed->marks(alpha.space(), a));
+        }
+    const auto statements = [axes, index = u.index, linear, physical, marks, densities](Stencil& s) {
         at_pieces(s, *axes, [&](const Piece& p, int c) {
             const Axis& W = p.wall();
             const unsigned tau = p.target();
@@ -563,14 +572,16 @@ Expr cut_cell_fluxes(const Expr& X, const Expr& alpha, const Expr& t, const Inte
                         through += W.velocity[p.side][static_cast<std::size_t>(q)] * s.read(velocity(cell), tau, p.inside(q));
                 entering += through * a;
             }
-            return p.incidence() * by_direction(p, velocity(p.row), leaving, entering);
+            const StencilValue through = p.incidence() * by_direction(p, velocity(p.row), leaving, entering);
+            const int mark = marks[static_cast<std::size_t>(p.nu)];
+            return mark < 0 ? through : sm::select(s.coefficient_exterior(mark, p.row) - 0.5, densities ? s.constant(0) : p.incidence() * leaving, through);
         });
     };
     std::vector<Expr> inputs{alpha, t};
     inputs.insert(inputs.end(), u.values.begin(), u.values.end());
     std::vector<SpacePtr> spaces;
     for (const Expr& x : inputs) spaces.push_back(x.space());
-    return (*StencilOperator::create(spaces, alpha.space(), statements, "fluxes through the walls", to_reference))(inputs);
+    return (*StencilOperator::create(spaces, alpha.space(), statements, "fluxes through the walls", coefficients))(inputs);
 }
 
 Expr derivative_with_traces(const Expr& X, const Expr& alpha, const InteriorScheme& scheme)
@@ -585,7 +596,7 @@ Expr derivative_with_traces(const Expr& X, const Expr& alpha, const InteriorSche
             inputs.push_back((*StencilOperator::create({V}, D, [axes, nu](Stencil& s) {
                 at_pieces(s, *axes, [&](const Piece& p, int c) {
                     return p.nu == nu ? p.incidence() * trace_from_outside(p, c) : s.constant(0);
-                });
+                }, {}, false);
             }, "traces from outside"))({alpha}));
     inputs.insert(inputs.end(), u.values.begin(), u.values.end());
     return (*std::make_shared<const TracedDerivative>(V, D, axes, u))(inputs);

@@ -14,6 +14,8 @@
 
 namespace declib {
 
+class ClosedWalls;
+
 /**
  * @brief The fluxes of a density through the walls of a grid whose dual cells carry the densities.
  *
@@ -46,10 +48,12 @@ public:
      * @param density Scalar twisted \f$n\f$-forms on the dual complex.
      * @param outflow_points The faces that extrapolate the flux to an outflow wall: 3 (quadratic) or 2 (linear, what
      *        LieDerivative takes for the upwind reconstruction).
+     * @param closed Walls that nothing passes, or null: those of LieOptions::closed_walls.
      * @throws TypeError for other spaces, a grid without walls, a stencil width below 3, or another
      *         number of points.
      */
-    [[nodiscard]] static std::shared_ptr<const WallFlux> create(const SpacePtr& density, int outflow_points = 3);
+    [[nodiscard]] static std::shared_ptr<const WallFlux> create(const SpacePtr& density, int outflow_points = 3,
+                                                                const std::shared_ptr<const ClosedWalls>& closed = nullptr);
 
     /// @brief The densities.
     [[nodiscard]] const SpacePtr& densities() const noexcept { return density_; }
@@ -108,7 +112,7 @@ public:
     [[nodiscard]] FluxReference reference(const Expr& X, const Expr& alpha, FluxReference reference, const WallFluxes& walls) const;
 
 private:
-    WallFlux(SpacePtr density, int points);
+    WallFlux(SpacePtr density, int points, const ClosedWalls* closed);
     // The fluxes of alpha, through the walls that are open where `open` has exterior values.
     std::vector<Expr> through(const Expr& X, const Expr& alpha, const Expr& t, const Expr& open) const;
 

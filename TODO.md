@@ -382,7 +382,8 @@ WENO5 measures fifth order for every degree in
 - **Fix: inflow and outflow closures.** On dual-hosted forms the cut
   boundary cells are closed by boundary fluxes and are first order relative
   to the values of k-forms, k ≥ 1 (one-sided stencils on the cut cells
-  would keep the order). At outflow faces WENO3 falls back to second-order
+  would keep the order). `LieOptions::closed_walls` closes walls that
+  nothing passes from inside, second order; left there: reference states. At outflow faces WENO3 falls back to second-order
   extrapolation and WENO5 to its third-order substencil (GEMINA-DEC's
   `advection-inflow-2d`: L2 order 3.4, L∞ 3 with WENO5 from 64 to 128
   cells).

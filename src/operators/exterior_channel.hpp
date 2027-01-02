@@ -41,8 +41,8 @@ public:
     [[nodiscard]] virtual Mat through_exterior(const ReadsExterior& A, MatType type) const = 0;
 };
 
-// A map that may derive natural boundary data of its result from the owned values of its input (the derivatives of a
-// node that computes data of its result). The product of its matrix with that of a map that reads such data leaves
+// A map that may derive natural boundary data or exterior values of its result from the owned values of its input (the
+// derivatives of a node that computes data of its result, a form continued beyond closed walls). The product of its matrix with that of a map that reads such data leaves
 // their part out as well; here the whole product is probed instead (LinearOperator::assemble()).
 class InjectsData {
 public:

@@ -49,8 +49,8 @@ from declib.forms import Form, FormSpace, GlobalSpace
 from declib.operators import RatioBounds, RatioNeighbourhood, WenoWeights
 from declib.stencil import StencilOperator
 
-__all__ = ["DonorCellFlux", "Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedExchange", "LimitedFlux",
-           "LimitedFluxes", "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
+__all__ = ["ClosedWalls", "DonorCellFlux", "Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedExchange",
+           "LimitedFlux", "LimitedFluxes", "NeighbourExtremum", "RatioLimitedFlux", "WallFlux", "WallFluxes"]
 
 
 def _node(impl, space: FormSpace, refs: tuple, inputs):
@@ -331,6 +331,56 @@ class LimitedFluxes(NamedTuple):
     """The sum of the fluxes out of each cell through its walls, a density."""
 
 
+class ClosedWalls:
+    r"""Which parts of the walls of a grid are closed, and the values of forms beyond them.
+
+    Mirror of :cpp:class:`declib::ClosedWalls`. Exterior values are inflow data, which an operator reads on the upwind side
+    of the faces at every wall. At a wall that nothing passes there are no data: :meth:`continued` puts the parabola through
+    the three nearest cells inside in their place. ``closed_walls`` of :class:`~declib.operators.LieDerivative` does that,
+    and lets no density through.
+
+    Parameters
+    ----------
+    manifold : DiscreteManifold
+        A structured grid with a wall, rectilinear or mapped.
+    closed : callable, optional
+        ``closed(axis, side, x)``: whether the wall across ``axis`` on ``side`` (0 low, 1 high) is closed at its point ``x``,
+        a tuple of coordinates of the (reference) grid. Called for every cell beside the wall. Without it all walls are
+        closed.
+
+    Raises
+    ------
+    TypeError
+        For a grid without walls or another geometry, and fewer than four cells along an axis with walls.
+
+    Examples
+    --------
+    .. code-block:: python
+
+        walls = dl.ClosedWalls(M, lambda axis, side, x: axis == 1)     # the channel along x; inflow and outflow in x
+        L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), closed_walls=walls)
+    """
+
+    def __init__(self, manifold, closed=None):
+        self._impl = _core.ClosedWalls(manifold._impl, closed)
+        self.manifold = manifold
+        self.axes = self._impl.axes()
+
+    def continued(self, alpha, physical: bool = False, held: bool = False):
+        """``alpha`` with exterior values continued beyond the closed walls, those beyond open ones kept.
+
+        Parameters
+        ----------
+        alpha : ~declib.composed.Expr
+            A form on this grid.
+        physical : bool
+            Continue densities (twisted :math:`n`-forms) per volume of the cells, on mapped grids.
+        held : bool
+            Approximate Jacobians of the graph hold the values beyond the walls fixed.
+        """
+        return _node(self._impl.continued(alpha._impl, physical, held), alpha.space, (self,), [alpha])
+
+
 class WallFluxes:
     """What passes through the walls of the cells that they cut, for the ``walls`` of a limiter.
 
@@ -375,6 +425,8 @@ class WallFlux:
         The densities.
     outflow_points : int, default 3
         The faces that extrapolate the flux to an outflow wall, 3 or 2.
+    closed : ClosedWalls, optional
+        Walls that nothing passes.
 
     Raises
     ------
@@ -382,8 +434,8 @@ class WallFlux:
         For other spaces, a grid without walls, or a stencil width below 3.
     """
 
-    def __init__(self, density: FormSpace, outflow_points: int = 3):
-        self._impl = _core.WallFlux(density._impl, outflow_points)
+    def __init__(self, density: FormSpace, outflow_points: int = 3, closed: ClosedWalls | None = None):
+        self._impl = _core.WallFlux(density._impl, outflow_points, closed._impl if closed is not None else None)
         self.densities = density
         self.axes = self._impl.axes()
 

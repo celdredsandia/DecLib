@@ -1036,6 +1036,13 @@ bool node_writes_data(const ExprNode& n)
     }
 }
 
+// Whether node n derives data of its value from the values of input s.
+bool node_injects_data(const ExprNode& n, int s)
+{
+    return (n.kind == NodeKind::Nary && n.nary->injects_data(s)) ||
+           (n.kind == NodeKind::Linear && detail::injects_data(*n.linear));
+}
+
 bool node_data_derivative(const ExprNode& n, int s, bool adjoint)
 {
     switch (n.kind) {
@@ -1066,7 +1073,7 @@ const ExprNode* data_offender(const ComposedOperator::Impl& g)
             const auto c = static_cast<std::size_t>(in[s]);
             const int si = static_cast<int>(s);
             dep[i] = dep[i] || dep[c];
-            if (n.kind == NodeKind::Nary && dep[c] && n.nary->injects_data(si)) dact[i] = 1;
+            if (dep[c] && node_injects_data(n, si)) dact[i] = 1;
             if (!dact[c] || !node_reads_data(n, si)) continue;
             if (!node_data_derivative(n, si, false) || !node_data_derivative(n, si, true)) return &n;
             if (node_writes_data(n)) dact[i] = 1;
@@ -1098,7 +1105,7 @@ DataPaths data_paths(const ComposedOperator::Impl& g, std::size_t out, int j)
             dep[i] = 1;
             through[i] = through[i] || through[c];
             if (n.kind == NodeKind::Combination) dact[i] = dact[i] || dact[c];
-            if (n.kind == NodeKind::Nary && n.nary->injects_data(si)) dact[i] = 1;
+            if (node_injects_data(n, si)) dact[i] = 1;
             if (!dact[c] || !node_reads_data(n, si)) continue;
             through[i] = 1;
             if (node_writes_data(n)) dact[i] = 1;
@@ -4668,7 +4675,7 @@ bool check_data_paths(const std::vector<NodePtr>& order, const std::unordered_se
         for (std::size_t s = 0; s < n->inputs.size(); ++s) {
             const ExprNode* c = n->inputs[s].get();
             const int si = static_cast<int>(s);
-            if (n->kind == NodeKind::Nary && active.count(c) && n->nary->injects_data(si)) carries = true;
+            if (active.count(c) && node_injects_data(*n, si)) carries = true;
             if (!dact.count(c) || !node_reads_data(*n, si)) continue;
             if (!node_data_derivative(*n, si, adjoint)) {
                 if (kind == Linearization::Approximate) return true;

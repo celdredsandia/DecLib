@@ -367,12 +367,30 @@ KOKKOS_INLINE_FUNCTION bool full_index(const IxGrid& g, int a, int i, bool along
 // boundary of an irregular axis (uniform dual cells, shifted layouts) one of
 // 2, 4 or 6 points (the highest order whose points are usable, centred on
 // the target if it can be, else shifted inward) with weights from the
-// positions of the points.
+// positions of the points. A target that a wall across the axis cuts is the
+// part of the cell inside: the cells of X there are cut with it, and give
+// their own value (own_part()); points of X along the wall are interpolated
+// to the middle of the part as next to an irregular boundary.
+KOKKOS_INLINE_FUNCTION bool cut_target(const IxGrid& g, const IxDir& d, int a, int i)
+{
+    return a < g.n && !g.periodic[a] && d.t_dual != 0 && ((d.t_span >> a) & 1u) != 0 && (i == 0 || i == g.N[a]);
+}
+// Whether the cells of X at the index i of such a target are read by their part inside alone.
+KOKKOS_INLINE_FUNCTION bool own_part(const IxGrid& g, const IxDir& d, int a, int i)
+{
+    return d.x_dual != 0 && ((d.x_mask >> a) & 1u) == 0 && cut_target(g, d, a, i);
+}
 KOKKOS_INLINE_FUNCTION void velocity_axis(const IxGrid& g, const IxDir& d, int a, int i, bool ext, int top, int& slo,
                                           int& scnt, Scalar* wa)
 {
     const IxAxis& s = d.vel[a];
     const bool src_dual = d.x_dual != 0, src_along = ((d.x_mask >> a) & 1u) != 0;
+    if (own_part(g, d, a, i)) {
+        slo = 0;
+        scnt = 1;
+        wa[0] = 1;
+        return;
+    }
     auto usable = [&](int j) {
         return j >= g.xl.g0[a] && j < g.xl.g0[a] + g.xl.gn[a] && (ext || full_index(g, a, j, src_along, src_dual));
     };
@@ -389,7 +407,7 @@ KOKKOS_INLINE_FUNCTION void velocity_axis(const IxGrid& g, const IxDir& d, int a
     slo = s.lo[ord];
     scnt = s.cnt[ord];
     for (int q = 0; q < scnt; ++q) wa[q] = s.w[ord][q];
-    if (a >= g.n || !g.ax[a].irregular()) return;
+    if (a >= g.n || !(g.ax[a].irregular() || cut_target(g, d, a, i))) return;
     const int N = g.N[a];
     const int margin = g.ax[a].dual_uniform() ? 4 : 6;
     if (i > margin && i < N - margin) return;
@@ -469,7 +487,7 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
                 for (int a = 0; a < g.n; ++a) {
                     const int cls = classify(g, a, jdx[a], (d.x_mask >> a) & 1u, along_dual);
                     if (cls == IxBeyond) beyond = true;
-                    if (cls == IxHalf) {
+                    if (cls == IxHalf && !own_part(g, d, a, p[a])) {
                         cut = true;
                         m *= 2;
                     }
@@ -7849,6 +7867,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
     struct VelTables {
         VelWeights plain, ext;
         int inside = -1, cut = -1; // the full and the cut cells of X
+        int own = -1;              // by target: 1 where the part inside of a cut cell of X is read alone
     };
     // u^b at the point o of X: its value over the measure of the cell, or on
     // a mapped geometry the component along b of the vector there; with
@@ -7901,7 +7920,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             return W;
         };
         vt.plain = weights(false);
-        if (g.ax[a].irregular()) vt.ext = weights(true);
+        const bool cuts = d.t_dual != 0 && ((d.t_span >> a) & 1u) != 0;
+        if (g.ax[a].irregular() || cuts) vt.ext = weights(true);
         static const char* names = "xyz";
         const int xcount = xalong ? g.N[a] : g.N[a] + 1;
         vt.inside = p.add_table(a, 1, false, std::vector<Scalar>(static_cast<std::size_t>(xcount), Scalar(1)),
@@ -7911,6 +7931,12 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             h.front() = h.back() = Scalar(0.5);
             vt.cut = p.add_table(a, 1, false, std::move(h),
                                  std::string("the cut cells of the vector field along ") + names[a]);
+            if (cuts) {
+                std::vector<Scalar> t(static_cast<std::size_t>(count), Scalar(0));
+                for (int i = 0; i < count; ++i) t[static_cast<std::size_t>(i)] = own_part(g, d, a, i) ? 1 : 0;
+                vt.own = p.add_table(a, 1, false, std::move(t),
+                                     std::string("the targets that a wall cuts along ") + names[a]);
+            }
         }
         return vel_tables.emplace(key, vt).first->second;
     };
@@ -7972,7 +7998,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
                         if (g.periodic[a]) continue;
                         in *= LNum::of(p.table(vt[a]->inside, 0, o[a]));
                         if (vt[a]->cut >= 0) {
-                            const LNum h = LNum::of(p.table(vt[a]->cut, 0, o[a]));
+                            LNum h = LNum::of(p.table(vt[a]->cut, 0, o[a]));
+                            if (vt[a]->own >= 0) h *= LNum(1) - LNum::of(p.table(vt[a]->own, 0, rel[a]));
                             half *= LNum(1) - h;
                             whole *= LNum(1) - LNum(2) * h;
                         }

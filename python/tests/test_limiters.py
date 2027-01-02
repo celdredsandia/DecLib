@@ -354,6 +354,38 @@ def test_cells_cut_by_open_walls_keep_their_range():
         dl.WallFlux(manifold(periodic=True).space(2, dl.Orientation.TWISTED))
 
 
+def test_closed_walls():
+    V = manifold(mapping=dl.GridMapping.straight_on_primal()).space(2, dl.Orientation.TWISTED)
+    X, alpha = random(V.manifold.space(1, dl.Orientation.TWISTED), 51, -1, 1), random(V, 52, 1, 2)
+    alpha.set_exterior_values(lambda x, y: 1.5)
+    seen = set()
+
+    def low_x(axis, side, x):
+        seen.add((axis, side))
+        assert len(x) == 2
+        return axis == 0 and side == 0
+
+    weno = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    everywhere, part = dl.ClosedWalls(V.manifold), dl.ClosedWalls(V.manifold, low_x)
+    assert everywhere.axes == [0, 1]
+    passing = {}
+    for name, walls in (("open", None), ("part", part), ("closed", everywhere)):
+        rate = dl.LieDerivative(X, V, weno, closed_walls=walls)(alpha)
+        passing[name] = abs(rate.vec.sum()) / rate.norm("max")
+    assert seen == {(a, s) for a in (0, 1) for s in (0, 1)}
+    assert passing["closed"] < 1e-12 and passing["open"] > 1e-3 and passing["part"] > 1e-3
+    assert abs(passing["part"] - passing["open"]) > 1e-4
+    a, x = dl.Expr.argument(V, "a"), dl.Expr.parameter(X)
+    flux = dl.InteriorProduct(X.space, V, weno)(x, a)
+    for e in dl.WallFlux(V, closed=everywhere)(x, a, flux):
+        assert dl.ComposedOperator(e, [a], evaluation="pernode")(alpha).norm("max") == 0
+    # The values inside stay.
+    kept = dl.ComposedOperator(everywhere.continued(a), [a], evaluation="pernode")(alpha)
+    assert minus(kept, alpha).norm("max") == 0
+    with pytest.raises(TypeError):
+        dl.ClosedWalls(manifold(periodic=True))
+
+
 def test_ratio_limited_flux_is_the_mixing_ratio_of_the_extrusion():
     V = manifold(periodic=True).space(2, dl.Orientation.TWISTED)
     W = V.manifold.space(1, dl.Orientation.TWISTED)

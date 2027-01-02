@@ -188,6 +188,7 @@ try:
     from declib import stencil
     from declib.stencil import Stencil, StencilOperator, StencilValue, stencil_operator
     from declib.limiters import (
+        ClosedWalls,
         DonorCellFlux,
         Extremum,
         FaceReconstruction,
@@ -249,6 +250,7 @@ __all__ = [
     "LimitedFluxes",
     "NeighbourExtremum",
     "RatioLimitedFlux",
+    "ClosedWalls",
     "WallFlux",
     "WallFluxes",
     "BilinearOperator",

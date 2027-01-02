@@ -4619,6 +4619,39 @@ the fluxes through the boundary pieces of a density's cells by themselves.
 Without exterior values the exterior is zero: upwind-biased schemes see
 zero inflow. Time-dependent inflow data are set before each evaluation.
 
+.. _closed-walls:
+
+**Closed walls.** At a wall that nothing passes, such as a slip wall, there are no data to give, yet once a form has
+exterior values every wall takes them: a density that is zero outside leaks through the rounding and interpolation errors
+of the normal velocity, and for :math:`1 \le k < n` the cut cells of a :math:`k`-form mix the outer part's value into the
+solution, which then does not converge at the wall. :cpp:class:`declib::ClosedWalls` names the closed parts of the walls by
+a function of the axis, the side and the point, and ``LieOptions::closed_walls`` closes them:
+
+- the exterior values beyond a closed wall are replaced by the parabola through the three nearest cells inside, along the
+  normal of the wall (the part of a cut cell that is inside counts as a cell); data beyond open walls stay;
+- no flux of a density passes, whatever the normal velocity there, with a mixing ratio and a flux limiter too, so the
+  density keeps its sum to rounding;
+- for :math:`k < n` the boundary pieces carry the flux extrapolated from inside.
+
+The vector field still needs exterior values for the velocity along the wall. In a periodic channel with a shear flow along
+slip walls, WENO5 (velocity order 4, time 0.3) moves a 1-form on the dual complex with maximum errors of 7.1e-3, 2.1e-3 and
+6.0e-4 on :math:`16^2`, :math:`32^2` and :math:`64^2` cells, close to second order. With zeros beyond the walls the error
+stays at 0.40, and with the exact solution there it is 0.29, 0.14 and 0.07, first order. A reference state is not supported. In a graph,
+``ClosedWalls::continued()`` gives the continued form and ``WallFlux`` takes the closed walls.
+:cpp:func:`declib::LieDerivative::approximate_jacobian` holds the values beyond the walls fixed for WENO schemes; the exact
+Jacobians follow them.
+
+.. code-block:: cpp
+
+   LieOptions o;
+   o.closed_walls = ClosedWalls::create(M, [](int axis, int side, std::span<const Real> x) { return axis == 1; });
+   const auto L = LieDerivative::create(X, V, ExtrusionScheme::weno(5), o);   // inflow and outflow in x only
+
+.. code-block:: python
+
+   walls = dl.ClosedWalls(M, lambda axis, side, x: axis == 1)
+   L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), closed_walls=walls)
+
 With uniform dual cells on a bounded axis (see :doc:`structured-grids`) the
 primal cells against the walls are :math:`3h/2` wide and their dual vertices
 lie :math:`h` from the wall. The roles of the two complexes swap:
