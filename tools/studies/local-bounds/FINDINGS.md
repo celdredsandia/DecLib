@@ -315,6 +315,20 @@ the steady curvature of `f` with `r = 0.5`. The runs are those of 3.2
 - The widened bounds may pass 0 and 1 where a jump meets a resolved extremum
   along the other axis; `lower` and `upper` stop that.
 
+**Cost** (`zero-rate-cost-2d.txt`, `zero-rate-cost-3d.txt`; WENO5-Z with a fixed epsilon, compiled kernels, one
+core, one run):
+
+| One application, ratio to no bound | 2D, 256^2 (1.0 ms) | 3D, 48^3 (3.0 ms) |
+|---|---|---|
+| `Local`, `Star` | 1.22 | 1.16 |
+| `Local`, `Block` | 1.31 | 2.24 |
+| `SmoothExtrema`, `Star` | 1.49 | 1.42 |
+| `FaceBound::Monotone` | 2.47 | 2.28 |
+| `FaceBound::SmoothExtrema` | 6.25 | 4.03 |
+
+The clip of the whole rate runs once per vertex, those of the faces once per axis and side. The ratios of the face bounds are larger than in
+3.2 because the scheme without a bound is now 2.6 times as fast as in those runs.
+
 A variant without the time step, with the bounds `kappa sum_b |u^b| / h_b`
 times `M - f` and `f - m`, was measured in a NumPy copy of these runs: 0.293
 and 0.320 with the strict star. It needs the velocity and a step below
