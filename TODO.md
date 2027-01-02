@@ -45,7 +45,7 @@ connection whose transport is not the identity, and `Backend::Plex` spaces.
 | [2. Performance](#2-performance) |  | 3 | 13 |  | 16 |
 | [3. Hodge stars](#3-hodge-stars) |  | 8 | 16 | 11 | 13 |
 | [4. Boundary conditions](#4-boundary-conditions) |  | 1 | 1 | 1 | 1 |
-| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 14 | 9 | 13 |
+| [5. Transport](#5-transport-interior-product-lie-derivative-reconstructions) |  | 8 | 13 | 8 | 13 |
 | [6. TRiSK and wedge products](#6-trisk-operators-and-wedge-products) |  | 8 | 8 | 6 | 10 |
 | [7. Differentiability](#7-differentiability) |  | 5 | 5 | 2 | 8 |
 | [8. Geometry, meshes and backends](#8-geometry-meshes-and-backends) |  | 1 | 6 | 4 | 3 |
@@ -474,11 +474,6 @@ WENO5 measures fifth order for every degree in
   (FINDINGS.md section 4.4).
 - **Fix: TENO-A with a fixed epsilon** takes the papers' unscaled xi², so
   it is scale invariant only with the domain-mean epsilon.
-- **New: `FluxLimiter` and `FaceValue` in more places.** Multi-block grids;
-  natural data on open faces (the ratio that flows in through a wall is
-  taken from the cell inside); TENO and slope limiters in `FaceValue`; WENO
-  next to cut cells, which falls back to the mean of the two cells; graphs
-  of 3D WENO faces compile slowly.
 
 ## 6. TRiSK operators and wedge products
 

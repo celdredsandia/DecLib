@@ -108,6 +108,7 @@ add_executable(declib_tests
   test_ir.cpp
   test_kernels.cpp
   test_stencil_operator.cpp
+  test_face_values.cpp
   test_flux_limiter.cpp
   test_lie_flux_limiter.cpp
   test_wall_flux.cpp

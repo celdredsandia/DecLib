@@ -1458,6 +1458,14 @@ cores, so entries running side by side would share them.
    while the unlimited one does not, factors never above those given, 1
    where nothing needs limiting, conservation; the contract of the
    derivative of ``FaceValue``; refusals.
+``test_face_values.cpp``
+   ``FaceValue`` next to walls and by the schemes that bound it: the orders of WENO3, WENO5, TENO5 (sharp and smooth cutoff)
+   and the limited slopes in both directions on a line with walls, on whole cells and on cells that the walls cut, equal and
+   unequal, by the number of cells upwind of the face; TENO is the linear scheme on smooth data and makes no new extremum at a
+   jump; limited slopes stay between the two cells beside the face in 1D-3D. What flows in: the ratio of the exterior values on
+   the faces where the flux enters and nowhere else, in ``NeighbourExtremum`` and in steps of ``DonorCellFlux`` with one and
+   three substeps, which keep a constant ratio and the range with what enters. Derivatives in the values, the density, the
+   carrier and their exterior values against central differences; compiled kernels; refusals.
 ``test_limited_flux.cpp``
    ``LimitedFlux`` in 1D-3D with both mappings, periodic and between walls: at
    the full Courant number of the upwind flux a step with a random high-order
@@ -2481,7 +2489,7 @@ against known values, refusals, and an exception of the definition passed throug
 
 ``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,
 ``FaceValue`` and ``NeighbourExtremum`` from Python: a limited step within the
-values of its neighbours, face values, factors and limited fluxes as functions
+values of its neighbours, face values of every scheme and of what flows in through walls, factors and limited fluxes as functions
 and as nodes of graphs, a tracer limited with its mass flux, the Lie derivative with a
 flux limiter, a long step of fluxes and a source with one budget, the derivative in the time step,
 ``RatioLimitedFlux`` against the interior product with a carrier, cells cut by open walls (``WallFlux``)

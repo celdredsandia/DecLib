@@ -46,7 +46,7 @@ from typing import NamedTuple
 
 from declib import _core
 from declib.forms import Form, FormSpace, GlobalSpace
-from declib.operators import RatioBounds, RatioNeighbourhood, WenoWeights
+from declib.operators import RatioBounds, RatioNeighbourhood, SlopeLimiter, TenoCutoff, WenoWeights
 from declib.stencil import StencilOperator
 
 __all__ = ["DonorCellFlux", "Extremum", "FaceReconstruction", "FaceValue", "FluxLimiter", "LimitedExchange", "LimitedFlux",
@@ -72,6 +72,10 @@ class FaceReconstruction(enum.Enum):
     WENO = "weno"
     """Jiang-Shu WENO of order 3 or 5 along the line of cells across the face, biased to the side the flux
     comes from."""
+    TENO = "teno"
+    """TENO of order 5 along that line (Fu, Hu and Adams 2016)."""
+    LIMITED = "limited"
+    """The upwind cell with a limited slope along that line (second order), between the cells beside the face."""
 
 
 class Extremum(enum.Enum):
@@ -88,8 +92,11 @@ class FaceValue(StencilOperator):
 
     Mirror of :cpp:class:`declib::FaceValue`. ``FaceValue(V)(c, F)`` takes one value per cell in the layout of the
     densities ``V`` and a flux (a twisted :math:`(n-1)`-form, of which only the signs are read), and returns one
-    value per face, or the node of an expression graph for :class:`~declib.composed.Expr` inputs. A face in a
-    wall takes the value of its cell; WENO falls back to a lower order and then to the mean next to walls.
+    value per face, or the node of an expression graph for :class:`~declib.composed.Expr` inputs. Next to walls WENO
+    and TENO fall back to a lower order and then to the mean, a limited slope to the upwind cell. A face in a wall takes
+    the value of its cell, or with ``inflow`` what enters there: ``FaceValue(V, inflow=True)(c, F, a, h)`` takes the
+    ratio of the exterior values of the density ``a`` and its carrier ``h``
+    (:meth:`~declib.forms.Form.set_exterior_values`) where ``F`` enters the domain.
 
     Parameters
     ----------
@@ -103,19 +110,35 @@ class FaceValue(StencilOperator):
         The epsilon of the WENO smoothness weights.
     weno_weights : :class:`~declib.operators.WenoWeights`, default :attr:`~declib.operators.WenoWeights.JIANG_SHU`
         The WENO weights, ``JIANG_SHU`` or ``Z``.
+    teno_epsilon : float, default 1e-40
+        The epsilon of TENO, which only keeps its quotients finite.
+    teno_cutoff : float, default 1e-5
+        The cutoff :math:`C_T` of TENO.
+    teno_cutoff_kind : :class:`~declib.operators.TenoCutoff`, default :attr:`~declib.operators.TenoCutoff.SHARP`
+        Its kind.
+    teno_steepness : float, default 4
+        The steepness of the smooth cutoff.
+    slope_limiter : :class:`~declib.operators.SlopeLimiter`, default :attr:`~declib.operators.SlopeLimiter.MONOTONIZED_CENTRAL`
+        The limiter of :attr:`FaceReconstruction.LIMITED`.
+    inflow : bool, default False
+        Whether the operator takes a density and its carrier as two more inputs, whose exterior values say what flows in.
 
     Raises
     ------
     TypeError
-        For another space or WENO order, or a grid whose stencil is too narrow for WENO.
+        For another space or WENO order, parameters of TENO out of range, or a grid whose stencil is too narrow.
     """
 
     def __init__(self, density: FormSpace, reconstruction: FaceReconstruction = FaceReconstruction.UPWIND,
                  weno_order: int = 5, weno_epsilon: float = 1e-6,
-                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU):
-        self._impl = _core.face_value(density._impl, reconstruction.value, weno_order, weno_epsilon, weno_weights.value)
+                 weno_weights: WenoWeights = WenoWeights.JIANG_SHU, teno_epsilon: float = 1e-40,
+                 teno_cutoff: float = 1e-5, teno_cutoff_kind: TenoCutoff = TenoCutoff.SHARP, teno_steepness: float = 4.0,
+                 slope_limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL, inflow: bool = False):
+        self._impl = _core.face_value(density._impl, reconstruction.value, weno_order, weno_epsilon, weno_weights.value,
+                                      teno_epsilon, teno_cutoff, teno_cutoff_kind is TenoCutoff.SMOOTH, teno_steepness,
+                                      slope_limiter.value, inflow)
         self.range = density.manifold.space(density.type.degree - 1, density.type.orientation)
-        self.inputs = (density, self.range)
+        self.inputs = (density, self.range) + ((density, density) if inflow else ())
         self.coefficients = ()
         self.reconstruction = reconstruction
 
@@ -131,6 +154,9 @@ class NeighbourExtremum(StencilOperator):
         Scalar twisted :math:`n`-forms of a structured grid.
     which : Extremum
         Which extremum.
+    inflow : bool, default False
+        Whether the operator takes a flux, a density and its carrier as three more inputs: the ratio of their exterior
+        values counts for a cell where the flux brings it in through a wall (as ``inflow`` of :class:`FaceValue`).
 
     Raises
     ------
@@ -138,10 +164,11 @@ class NeighbourExtremum(StencilOperator):
         For another space.
     """
 
-    def __init__(self, density: FormSpace, which: Extremum):
-        self._impl = _core.neighbour_extremum(density._impl, which is Extremum.MAXIMUM)
+    def __init__(self, density: FormSpace, which: Extremum, inflow: bool = False):
+        self._impl = _core.neighbour_extremum(density._impl, which is Extremum.MAXIMUM, inflow)
         self.range = density
-        self.inputs = (density,)
+        fluxes = density.manifold.space(density.type.degree - 1, density.type.orientation)
+        self.inputs = (density,) + ((fluxes, density, density) if inflow else ())
         self.coefficients = ()
         self.which = which
 

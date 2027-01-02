@@ -60,6 +60,84 @@ bool equal_volumes(const Form& volumes, const Form& whole)
     return !(largest > 0) || -below <= 1e-11 * largest;
 }
 
+// The ratio of the exterior values of a density (input a) and its carrier (input h) in the cell beyond a wall, at `beyond` from
+// the point of the statement; `inside` where the density has none or the carrier is not positive there.
+StencilValue entering_ratio(Stencil& s, const Cells& c, int a, int h, const std::array<int, 3>& beyond, const StencilValue& inside)
+{
+    const StencilValue measure = s.exterior(h, c.cell(), beyond);
+    const StencilValue ratio = s.exterior(a, c.cell(), beyond) / sm::select(-measure, s.constant(1), measure);
+    return sm::select(s.has_exterior(a) - 0.5, sm::select(-measure, inside, ratio), inside);
+}
+
+// The cutoff weights of TENO5 (Fu, Hu and Adams): delta_k d_k with delta_k = 0 where chi_k < C_T.
+struct TenoRule {
+    Real eps, cutoff, steepness;
+    bool smooth;
+    template <class Weight, std::size_t K>
+    std::array<StencilValue, K> operator()(const std::array<Weight, K>& g, const std::array<StencilValue, K>& b) const
+    {
+        const StencilValue tau = sm::abs(b[0] - b[K - 1]);
+        std::array<StencilValue, K> x, a;
+        for (std::size_t k = 0; k < K; ++k) x[k] = 1.0 + tau / (eps + b[k]);
+        StencilValue most = x[0], sum;
+        for (std::size_t k = 1; k < K; ++k) most = sm::max(most, x[k]);
+        for (std::size_t k = 0; k < K; ++k) {
+            // The sixth power, of numbers up to 1.
+            const StencilValue r = x[k] / most, cube = r * r * r;
+            x[k] = cube * cube;
+            sum = k == 0 ? x[k] : sum + x[k];
+        }
+        for (std::size_t k = 0; k < K; ++k) {
+            const StencilValue chi = x[k] / sum;
+            if (smooth) {
+                const StencilValue power = sm::pow(chi, steepness);
+                a[k] = g[k] * (power / (power + std::pow(cutoff, steepness)));
+            } else
+                a[k] = g[k] * sm::select(chi - cutoff, chi.stencil()->constant(1), chi.stencil()->constant(0));
+        }
+        return a;
+    }
+};
+
+// The value at the face between places 2 and 3 of a line, read from place 2, with a limited slope in cell 2: half the slope
+// times the cell's width is no more than the jump to either neighbour. `w` are the widths of the cells, none for equal ones.
+StencilValue limited_value(SlopeLimiter kind, const std::array<StencilValue, 6>& q, const std::array<StencilValue, 6>* w)
+{
+    const StencilValue back = q[2] - q[1], ahead = q[3] - q[2], zero = q[2].stencil()->constant(0);
+    // The least of the same sign, zero for different signs.
+    const auto minmod = [&](const StencilValue& a, const StencilValue& b, const StencilValue& m) {
+        return sm::max(zero, sm::min(sm::min(a, b), m)) + sm::min(zero, sm::max(sm::max(a, b), m));
+    };
+    // The one-sided differences as slopes times half the width of the cell.
+    StencilValue before = 0.5 * back, after = 0.5 * ahead;
+    if (w) {
+        before = back * ((*w)[2] / ((*w)[1] + (*w)[2]));
+        after = ahead * ((*w)[2] / ((*w)[2] + (*w)[3]));
+    }
+    StencilValue half;
+    if (kind == SlopeLimiter::Superbee) {
+        half = sm::max(zero, sm::max(sm::min(back, after), sm::min(before, ahead))) +
+               sm::min(zero, sm::min(sm::max(back, after), sm::max(before, ahead)));
+    } else if (kind == SlopeLimiter::Koren) {
+        // The value there of the parabola with the means of the three cells.
+        StencilValue middle = (before + 2.0 * after) / 3.0;
+        if (w) {
+            const StencilValue all = (*w)[1] + (*w)[2] + (*w)[3];
+            middle = ((*w)[3] * before + ((*w)[1] + (*w)[2]) * after) / all;
+        }
+        half = minmod(back, ahead, middle);
+    } else {
+        // Its slope in the middle of cell 2.
+        StencilValue middle = 0.5 * (before + after);
+        if (w) {
+            const StencilValue all = (*w)[1] + (*w)[2] + (*w)[3];
+            middle = before + (after - before) * (((*w)[1] + 0.5 * (*w)[2]) / all);
+        }
+        half = minmod(back, ahead, middle);
+    }
+    return q[2] + half;
+}
+
 void require(const FormSpace& of, const SpacePtr& V, const char* what)
 {
     if (!of.same_type_as(*V))
@@ -75,92 +153,142 @@ std::shared_ptr<const StencilOperator> FaceValue::create(const SpacePtr& density
 {
     const std::string who = "FaceValue";
     const Cells c(density, who);
-    const bool weno = o.reconstruction == FaceReconstruction::Weno;
-    if (weno) {
-        if (o.weno_order != 3 && o.weno_order != 5)
-            throw TypeError(who + ": the WENO order must be 3 or 5, got " + std::to_string(o.weno_order));
+    const bool weno = o.reconstruction == FaceReconstruction::Weno, teno = o.reconstruction == FaceReconstruction::Teno,
+               limited = o.reconstruction == FaceReconstruction::Limited, lines = weno || teno || limited;
+    const int order = teno ? 5 : weno ? o.weno_order : 3;
+    if (weno && order != 3 && order != 5)
+        throw TypeError(who + ": the WENO order must be 3 or 5, got " + std::to_string(o.weno_order));
+    if (weno || teno) {
         if (!(o.weno_epsilon > 0)) throw TypeError(who + ": the WENO epsilon must be positive");
         detail::trisk::require_weno_weights(o.weno_weights, who);
-        const int need = o.weno_order == 5 ? 3 : 2;
+    }
+    if (teno && (!(o.teno_epsilon > 0) || !(o.teno_cutoff > 0) || !(o.teno_cutoff < 1) || !(o.teno_steepness > 0)))
+        throw TypeError(who + ": TENO needs a positive epsilon, a cutoff between 0 and 1 and a positive steepness");
+    if (lines) {
+        const int need = order == 5 ? 3 : 2;
         PetscInt width = 0;
         DECLIB_PETSC(DMStagGetStencilWidth(density->dm(), &width));
         if (width < need)
-            throw TypeError(who + ": WENO of order " + std::to_string(o.weno_order) + " needs a topology stencil width of at least " +
-                            std::to_string(need) + ", got " + std::to_string(width));
+            throw TypeError(who + ": " + (limited ? std::string("a limited slope") : (teno ? "TENO" : "WENO") + std::string(" of order ") + std::to_string(order)) +
+                            " needs a topology stencil width of at least " + std::to_string(need) + ", got " + std::to_string(width));
     }
     const SpacePtr flux = fluxes_of(density);
-    std::vector<std::shared_ptr<const Form>> coefficients{ones(density)};
-    bool uniform = true; // the widths of the cells then need no field
-    if (weno) {
-        coefficients.push_back(whole_cells(c, density, flux));
+    std::vector<std::shared_ptr<const Form>> coefficients;
+    bool uniform = true; // the cells that no wall cuts have one width
+    if (lines) {
         const auto volumes = detail::cell_volumes(density);
-        uniform = equal_volumes(*volumes, *coefficients.back());
-        if (!uniform) coefficients.push_back(volumes);
+        uniform = equal_volumes(*volumes, *whole_cells(c, density, flux));
+        coefficients.push_back(volumes);
     }
-    const auto definition = [c, o, weno, uniform](Stencil& s) {
+    // By axis with walls: the number of cells on the low and on the high side of each face, up to 4.
+    std::array<std::array<std::vector<Scalar>, 2>, 3> cells;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    PetscInt N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(density->dm(), &bt[0], &bt[1], &bt[2]));
+    DECLIB_PETSC(DMStagGetGlobalSizes(density->dm(), &N[0], &N[1], &N[2]));
+    for (int b = 0; b < c.n; ++b) {
+        if (bt[b] == DM_BOUNDARY_PERIODIC) continue;
+        for (PetscInt i = 0; i <= N[b]; ++i) {
+            const PetscInt low = c.primal ? i : i + 1, high = N[b] - i;
+            cells[static_cast<std::size_t>(b)][0].push_back(static_cast<Real>(std::min<PetscInt>(low, 4)));
+            cells[static_cast<std::size_t>(b)][1].push_back(static_cast<Real>(std::min<PetscInt>(high, 4)));
+        }
+    }
+    const auto definition = [c, o, weno, teno, limited, lines, order, uniform, cells](Stencil& s) {
         for (int b = 0; b < c.n; ++b) {
+            const auto& count = cells[static_cast<std::size_t>(b)];
+            const bool walls = !count[0].empty();
             const auto value = [&](int p) { return s.read(0, c.cell(), c.cell_at(b, p)); };
-            const auto there = [&](int p) { return s.coefficient(0, c.cell(), c.cell_at(b, p)) - 0.5; };
-            const StencilValue low = value(0), high = value(1);
-            // Within the grid both cells exist; a face in a wall has one of them.
-            const auto beside = [&](const StencilValue& inside) {
-                return sm::select(there(0), sm::select(there(1), inside, low), high);
+            // `inside` where at least k cells are on that side of the face (0 low, 1 high), else `v`.
+            const auto with = [&](int side, int k, const StencilValue& inside, const StencilValue& v) {
+                return walls ? sm::select(s.table(b, count[static_cast<std::size_t>(side)]) - (k - 0.5), inside, v) : inside;
             };
-            if (o.reconstruction == FaceReconstruction::Centered) {
+            const StencilValue low = value(0), high = value(1);
+            const bool upwind = o.reconstruction != FaceReconstruction::Centered;
+            const StencilValue from_low = c.sign(b) * s.read(1, c.face(b));
+            // A face in a wall has one cell, and what enters there may have a value of its own.
+            const auto beside = [&](const StencilValue& inside) {
+                StencilValue at_low = high, at_high = low;
+                if (o.inflow && upwind && walls && c.primal) {
+                    at_low = sm::select(-from_low, high, entering_ratio(s, c, 2, 3, c.cell_at(b, 0), high));
+                    at_high = sm::select(from_low, low, entering_ratio(s, c, 2, 3, c.cell_at(b, 1), low));
+                }
+                return with(0, 1, with(1, 1, inside, at_high), at_low);
+            };
+            if (!upwind) {
                 s.assign(c.face(b), beside(0.5 * (low + high)));
                 continue;
             }
-            const StencilValue from_low = c.sign(b) * s.read(1, c.face(b));
-            if (!weno) {
+            if (!lines) {
                 s.assign(c.face(b), beside(sm::select(from_low, low, high)));
                 continue;
             }
             // Positions of a line of six cells read from the upwind side, whose cell is at place 2.
             const auto side = [&](bool left) {
                 const auto place = [left](int m) { return left ? m - 2 : 3 - m; };
-                const auto whole = [&](int first, int last) {
-                    StencilValue v = s.coefficient(1, c.cell(), c.cell_at(b, place(first)));
-                    for (int m = first + 1; m <= last; ++m) v *= s.coefficient(1, c.cell(), c.cell_at(b, place(m)));
-                    return v - 0.5;
+                // `inside` where k cells are upwind of the face and m downwind, else v.
+                const auto line = [&](int k, int m, const StencilValue& inside, const StencilValue& v) {
+                    return with(left ? 0 : 1, k, with(left ? 1 : 0, m, inside, v), v);
                 };
                 std::array<StencilValue, 6> q, w;
+                const bool cut = walls && !c.primal; // the first and the last cell are parts of cells
                 const auto read = [&](int m) {
                     q[static_cast<std::size_t>(m)] = value(place(m));
-                    if (!uniform) w[static_cast<std::size_t>(m)] = s.coefficient(2, c.cell(), c.cell_at(b, place(m)));
+                    if (!uniform || cut) w[static_cast<std::size_t>(m)] = s.coefficient(0, c.cell(), c.cell_at(b, place(m)));
                 };
                 for (int m = 1; m < 4; ++m) read(m);
-                const auto weno_of = [&](int order) {
-                    return uniform ? detail::trisk::weno_value(order, q, q, o.weno_epsilon, o.weno_weights)
-                                   : detail::trisk::weno_value(order, q, q, w, o.weno_epsilon, o.weno_weights);
+                const auto of = [&](int k, bool equal) {
+                    if (limited) return limited_value(o.slope_limiter, q, equal ? nullptr : &w);
+                    const auto with_rule = [&](const auto& rule) {
+                        return equal ? detail::trisk::face_of_candidates(k, q, q, rule) : detail::trisk::face_of_candidates(k, q, q, w, rule);
+                    };
+                    if (teno && k == 5)
+                        return with_rule(TenoRule{o.teno_epsilon, o.teno_cutoff, o.teno_steepness, o.teno_cutoff_kind == TenoCutoff::Smooth});
+                    return with_rule(detail::trisk::WenoRule{o.weno_epsilon, o.weno_weights});
                 };
-                StencilValue v = sm::select(whole(1, 3), weno_of(3), 0.5 * (low + high));
-                if (o.weno_order == 5) {
+                // The formula with k cells upwind and m downwind, by the widths of the cells only where they differ.
+                const auto formula = [&](int k, int m, const StencilValue& v) {
+                    const int of_order = k == 3 ? 5 : 3;
+                    const StencilValue there = line(k, m, of(of_order, uniform && !cut), v);
+                    return uniform && cut ? line(k + 1, m + 1, of(of_order, true), there) : there;
+                };
+                StencilValue v = formula(2, 1, limited ? q[2] : 0.5 * (low + high));
+                if (order == 5) {
                     for (int m : {0, 4}) read(m);
-                    v = sm::select(whole(0, 4), weno_of(5), v);
+                    v = formula(3, 2, v);
                 }
                 return v;
             };
             s.assign(c.face(b), beside(sm::select(from_low, side(true), side(false))));
         }
     };
-    return StencilOperator::create({density, flux}, flux, definition, "face-value", std::move(coefficients));
+    std::vector<SpacePtr> inputs{density, flux};
+    if (o.inflow) inputs.insert(inputs.end(), {density, density});
+    return StencilOperator::create(inputs, flux, definition, "face-value", std::move(coefficients));
 }
 
-std::shared_ptr<const StencilOperator> NeighbourExtremum::create(const SpacePtr& density, Extremum which)
+std::shared_ptr<const StencilOperator> NeighbourExtremum::create(const SpacePtr& density, Extremum which, bool inflow)
 {
     const Cells c(density, "NeighbourExtremum");
-    const auto definition = [c, which](Stencil& s) {
+    const bool enters = inflow && detail::has_whole_cells_at_walls(density);
+    const auto definition = [c, which, enters](Stencil& s) {
         const StencilValue own = s.read(0, c.cell());
         StencilValue v = own;
+        const auto cover = [&](const StencilValue& next) { v = which == Extremum::Minimum ? sm::min(v, next) : sm::max(v, next); };
         for (int b = 0; b < c.n; ++b)
             for (int k : {-1, 1}) {
-                const StencilValue next = sm::select(s.coefficient(0, c.cell(), Cells::along(b, k)) - 0.5,
-                                                     s.read(0, c.cell(), Cells::along(b, k)), own);
-                v = which == Extremum::Minimum ? sm::min(v, next) : sm::max(v, next);
+                const auto next = Cells::along(b, k);
+                cover(sm::select(s.coefficient(0, c.cell(), next) - 0.5, s.read(0, c.cell(), next), own));
+                if (!enters) continue;
+                // (Exterior values are zero, and so is their carrier, where there is no wall.)
+                const StencilValue leaving = (k * c.sign(b)) * s.read(1, c.face(b), c.face_at(b, k < 0 ? 0 : 1));
+                cover(sm::select(leaving, own, entering_ratio(s, c, 2, 3, next, own)));
             }
         s.assign(c.cell(), v);
     };
-    return StencilOperator::create({density}, density, definition,
+    std::vector<SpacePtr> inputs{density};
+    if (inflow) inputs.insert(inputs.end(), {fluxes_of(density), density, density});
+    return StencilOperator::create(inputs, density, definition,
                                    which == Extremum::Minimum ? "neighbour-minimum" : "neighbour-maximum", {ones(density)});
 }
 
@@ -300,14 +428,16 @@ void FluxLimiter::outflow(const Form& F, Form& out) const
 }
 
 DonorCellFlux::DonorCellFlux(const SpacePtr& density, int substeps)
-    : density_(density), substeps_(substeps), upwind_(FaceValue::create(density)), limiter_(FluxLimiter::create(density))
+    : density_(density), substeps_(substeps), limiter_(FluxLimiter::create(density))
 {
     if (substeps < 1) throw TypeError("DonorCellFlux: needs at least one substep");
     const Cells c(density, "DonorCellFlux");
     flux_ = limiter_->fluxes();
     d_ = ExteriorDerivative::create(flux_);
-    volume_ = std::make_shared<Form>(density->from_function(
-        [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, FieldKind::Components));
+    volume_ = detail::cell_volumes_outside(density);
+    FaceValueOptions upwind;
+    upwind.inflow = detail::has_whole_cells_at_walls(density);
+    upwind_ = FaceValue::create(density, upwind);
     ratio_ = StencilOperator::create({density, density}, density, [c](Stencil& s) {
         const StencilValue mu = s.read(1, c.cell());
         s.assign(c.cell(), sm::select(-mu, s.constant(0), s.read(0, c.cell()) / sm::select(-mu, s.constant(1), mu)));
@@ -333,9 +463,12 @@ Expr DonorCellFlux::face_value(const Expr& alpha, const ScalarExpr& dt, const Fl
     if (carrier.density) require(*carrier.density.space(), density_, "the carrier");
     const ScalarExpr part = dt / Scalar(substeps_);
     Expr a = alpha, mu = carrier.density ? carrier.density : Expr::parameter(volume_, "volume"), sum, moved;
+    const Expr held = mu;
     if (substeps_ > 1) moved = part * (*d_)(carrier.flux);
     for (int k = 0; k < substeps_; ++k) {
-        const Expr face = (*upwind_)({(*ratio_)({a, mu}), carrier.flux});
+        std::vector<Expr> x{(*ratio_)({a, mu}), carrier.flux};
+        if (upwind_->num_inputs() > 2) x.insert(x.end(), {alpha, held}); // what enters through walls
+        const Expr face = (*upwind_)(x);
         sum = sum ? sum + face : face;
         if (k + 1 == substeps_) break;
         a = a - part * (*d_)(valuewise::multiply(face, carrier.flux));

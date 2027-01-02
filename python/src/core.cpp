@@ -2068,19 +2068,31 @@ PYBIND11_MODULE(_core, m)
         })
         .def("name", [](const PyStencilOp& S) { return S.p->name(); });
     m.def("face_value", [](const PySpace& density, const std::string& reconstruction, int weno_order, double weno_epsilon,
-                           const std::string& weno_weights) {
+                           const std::string& weno_weights, double teno_epsilon, double teno_cutoff, bool smooth_cutoff,
+                           double teno_steepness, const std::string& slope_limiter, bool inflow) {
         FaceValueOptions o;
         if (reconstruction == "centered") o.reconstruction = FaceReconstruction::Centered;
         else if (reconstruction == "upwind") o.reconstruction = FaceReconstruction::Upwind;
         else if (reconstruction == "weno") o.reconstruction = FaceReconstruction::Weno;
+        else if (reconstruction == "teno") o.reconstruction = FaceReconstruction::Teno;
+        else if (reconstruction == "limited") o.reconstruction = FaceReconstruction::Limited;
         else throw py::value_error("unknown face reconstruction " + reconstruction);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
         o.weno_weights = edge_weno_weights(weno_weights);
+        o.teno_epsilon = teno_epsilon;
+        o.teno_cutoff = teno_cutoff;
+        o.teno_cutoff_kind = smooth_cutoff ? TenoCutoff::Smooth : TenoCutoff::Sharp;
+        o.teno_steepness = teno_steepness;
+        if (slope_limiter == "mc") o.slope_limiter = SlopeLimiter::MonotonizedCentral;
+        else if (slope_limiter == "koren") o.slope_limiter = SlopeLimiter::Koren;
+        else if (slope_limiter == "superbee") o.slope_limiter = SlopeLimiter::Superbee;
+        else throw py::value_error("unknown slope limiter " + slope_limiter);
+        o.inflow = inflow;
         return PyStencilOp{FaceValue::create(density.p, o), {}};
     });
-    m.def("neighbour_extremum", [](const PySpace& density, bool maximum) {
-        return PyStencilOp{NeighbourExtremum::create(density.p, maximum ? Extremum::Maximum : Extremum::Minimum), {}};
+    m.def("neighbour_extremum", [](const PySpace& density, bool maximum, bool inflow) {
+        return PyStencilOp{NeighbourExtremum::create(density.p, maximum ? Extremum::Maximum : Extremum::Minimum, inflow), {}};
     });
     py::class_<PyFluxLimiter>(m, "FluxLimiter")
         .def(py::init([](const PySpace& density) { return PyFluxLimiter{FluxLimiter::create(density.p)}; }))

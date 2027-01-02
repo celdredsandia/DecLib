@@ -1025,3 +1025,18 @@ Chris, 2027-01-01: "Let's do all of them!" (the items of this plan in
    - with a reference state the bounds of all values need a second clip of
      the whole rate, after that of the deviation: the reference's own step
      can leave them.
+4. **Flux limits and face values in more places.** `FaceValue` takes what
+   flows in through walls from exterior values, and `NeighbourExtremum` and
+   `DonorCellFlux` with it; WENO uses the cells that walls cut; TENO5 and
+   limited slopes are new. Notes:
+   - the cut cells need no formula of their own: they are short cells of a line
+     of unequal ones. A face with its whole stencil beside it has order 5 there, up to
+     the wall, and the mean of two cells is left only where one cell is upwind;
+   - the distance of a face to the walls is now a table of small numbers
+     instead of a field of ones, so the compiler gives walls loops of their
+     own. WENO5 faces in a graph with the divergence: 0.51 to 0.21 ms on
+     128^2 with walls, 2.0 to 0.69 ms on periodic 32^3. The first call of a 3D graph with walls
+     takes about 1 s, its derivative and its transpose about 10 s each, as before this
+     change: no compile is slow enough to need more;
+   - multi-block grids do not exist yet (`TODO-block-structured-grids.md`, a
+     plan under review); these operators are stencils like all others there.

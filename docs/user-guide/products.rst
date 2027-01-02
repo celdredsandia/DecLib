@@ -5921,10 +5921,13 @@ mapping, and none divides by a measure (``FaceValue`` reads the volumes as the
 widths of the WENO cells):
 
 - :cpp:class:`declib::FaceValue`: the values of cells at the faces between
-  them, as the mean, the donor cell (the side the flux comes from) or
-  WENO3/WENO5 along the line of cells across the face. Next to walls WENO
-  falls back to a lower order and then to the mean; a face in a wall takes
-  the value of its cell. The donor cell of :math:`c_0` is :math:`c_{up}`.
+  them: the mean, the donor cell (the side the flux comes from), or from the
+  line of cells across the face WENO3/WENO5, TENO5 or the donor cell with a
+  limited slope (monotonized central, Koren or superbee), which stays between the
+  two cells beside the face. Next to walls WENO and TENO fall back to WENO3
+  and then to the mean, a limited slope to the donor cell; cells that a wall cuts count with their own
+  widths. A face in a wall takes the value of its cell, or what flows in
+  (below). The donor cell of :math:`c_0` is :math:`c_{up}`.
 - :cpp:class:`declib::NeighbourExtremum`: the smallest or largest value among
   a cell and the cells that share a face with it, for local bounds.
 - :cpp:class:`declib::FluxLimiter`: ``factors()`` gives the largest factors
@@ -5953,6 +5956,30 @@ widths of the WENO cells):
    c_up = dl.FaceValue(h0.space)(c0, F)
    theta = limiter.factors(low, A, lower=lower, upper=upper)
 
+**What flows in.** Where the cells of the density end at the walls (the mapping ``twisted_on_primal``), the faces in the walls are
+open to a mass flux that enters. With ``FaceValueOptions::inflow`` the operator takes a density and its carrier as two more inputs and uses the ratio of their
+exterior values (``Form::set_exterior_values()``) on those faces where the flux enters; for a concentration the carrier
+is the density 1 with exterior values 1. ``NeighbourExtremum`` takes the same data, so that the local bounds admit what
+enters, and ``DonorCellFlux`` (below) does so whenever its density has exterior values. Without them a face in a wall takes the value of its
+cell. Cells that the walls cut (``straight_on_primal``) have no faces there: :cpp:class:`declib::WallFlux` has what enters them.
+
+.. code-block:: cpp
+
+   FaceValueOptions o;
+   o.reconstruction = FaceReconstruction::Teno;
+   o.inflow = true;
+   a0.set_exterior_values(tracer_outside, FieldKind::Components);
+   h0.set_exterior_values(mass_outside, FieldKind::Components);
+   FaceValue::create(h0.space_ptr(), o)->apply({&c0, &F, &a0, &h0}, c_high);
+   NeighbourExtremum::create(h0.space_ptr(), Extremum::Maximum, true)->apply({&c0, &F, &a0, &h0}, c_max);
+
+.. code-block:: python
+
+   a0.set_exterior_values(tracer_outside)
+   h0.set_exterior_values(mass_outside)
+   c_high = dl.FaceValue(h0.space, dl.FaceReconstruction.TENO, inflow=True)(c0, F, a0, h0)
+   c_max = dl.NeighbourExtremum(h0.space, dl.Extremum.MAXIMUM, inflow=True)(c0, F, a0, h0)
+
 In a Hamiltonian system where the ratio :math:`\sigma` multiplies the mass
 flux in the density's equation and, by the pairing adjoint, the gradient of
 the density's potential in the momentum equation, energy is conserved for
@@ -5960,8 +5987,8 @@ every :math:`\sigma`, so limiting it costs no energy (the ratio
 :math:`r` of ``MassFluxRatio`` above enters the same way). The operators are
 stencils (``StencilOperator``): ``FaceValue`` and ``NeighbourExtremum`` are
 nodes of expression graphs, with the derivative of the active branch
-(exact for ``FaceValue`` in the cell values), and ``FluxLimiter::factors()`` on
-expressions is such a node too. Tests: ``FluxLimiter.*``.
+(exact for ``FaceValue`` in the cell values, but for TENO and limited slopes), and ``FluxLimiter::factors()`` on
+expressions is such a node too. Tests: ``FluxLimiter.*``, ``FaceValues.*``.
 
 .. _shared-budget:
 
@@ -6020,7 +6047,8 @@ mass than it holds. :cpp:class:`declib::DonorCellFlux` splits it into :math:`m` 
 
 The ratio :math:`\tilde\alpha / \tilde\mu` after the step then lies between the smallest and the largest within :math:`m` faces. The number
 of substeps is part of the graph: a step that needs another one needs another graph, and derivatives are
-those for the number given. The cost grows with it, by one donor-cell step each. As the low-order flux of ``LimitedFlux`` with
+those for the number given. The cost grows with it, by one donor-cell step each. Exterior values of the density and its carrier enter
+through walls that bound whole cells, in every substep, and their ratio counts for the range. As the low-order flux of ``LimitedFlux`` with
 several substeps set ``low_order_range``. Tests: ``DonorCellFlux.*``.
 
 **A limited flux in one operator.** :cpp:class:`declib::LimitedFlux` puts the

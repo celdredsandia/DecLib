@@ -81,6 +81,43 @@ def test_face_values_are_nodes_and_functions():
         assert abs(weno(c, F).vec.min()[1] - 2) < 1e-13
 
 
+def test_faces_take_what_flows_in():
+    # A flux along x with the tracer 3 outside: what enters on one side, the cell's own value where it leaves.
+    V = manifold().space(2, dl.Orientation.TWISTED)
+    W = V.manifold.space(1, dl.Orientation.TWISTED)
+    one = V.from_function(lambda *x: 1.0)
+    one.set_exterior_values(lambda *x: 1.0)
+    c = random(V, 21)
+    a = product(c, one)
+    a.set_exterior_values(lambda *x: 3.0)
+    F = W.from_function(lambda *x: [1.0, 0.0], kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    for r in dl.FaceReconstruction:
+        if r is dl.FaceReconstruction.CENTERED:
+            continue
+        kwargs = {"slope_limiter": dl.SlopeLimiter.KOREN} if r is dl.FaceReconstruction.LIMITED else {}
+        y = dl.FaceValue(V, r, inflow=True, **kwargs)(c, F, a, one)
+        inside = dl.FaceValue(V, r, **kwargs)(c, F)
+        changed = gather(minus(y, inside))
+        assert np.count_nonzero(np.abs(changed) > 1e-12) == 12
+        assert abs(y.vec.max()[1] - 3) < 1e-13
+    most = dl.NeighbourExtremum(V, dl.Extremum.MAXIMUM, inflow=True)(c, F, a, one)
+    assert np.count_nonzero(np.abs(gather(most) - 3) < 1e-13) == 12
+    # The smooth cutoff of TENO has a derivative of its weights.
+    ec = dl.Expr.argument(V, "c")
+    smooth = dl.FaceValue(V, dl.FaceReconstruction.TENO, teno_cutoff_kind=dl.TenoCutoff.SMOOTH, teno_epsilon=1e-4)
+    node = dl.ComposedOperator(smooth(ec, dl.Expr.parameter(F)), [ec], evaluation="pernode")
+    v, h = random(V, 22, -1, 1), 1e-6
+    dy = node.jacobian(c, kind=dl.Linearization.PIECEWISE)(v)
+    ends = []
+    for t in (h, -h):
+        moved = c.copy()
+        moved.vec.axpy(t, v.vec)
+        ends.append(node(moved))
+    slope = minus(*ends)
+    slope.vec.scale(0.5 / h)
+    assert minus(slope, dy).norm("max") < 1e-4 * dy.norm("max")
+
+
 @pytest.mark.parametrize("mapping", [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()])
 def test_fluxes_and_sources_share_what_a_cell_holds(mapping):
     # Three times the Courant number, and a loss far beyond what is there, in one graph.
@@ -127,6 +164,8 @@ def test_refusals():
     V = M.space(2, dl.Orientation.TWISTED)
     with pytest.raises(TypeError, match="stencil width"):
         dl.FaceValue(V, dl.FaceReconstruction.WENO)
+    with pytest.raises(TypeError, match="cutoff"):
+        dl.FaceValue(manifold().space(2, dl.Orientation.TWISTED), dl.FaceReconstruction.TENO, teno_cutoff=2)
     with pytest.raises(TypeError, match="densities"):
         dl.FluxLimiter(M.space(1, dl.Orientation.TWISTED))
     with pytest.raises(TypeError, match="densities"):
