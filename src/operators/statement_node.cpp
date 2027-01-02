@@ -2,11 +2,14 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 
 #include "declib/core/error.hpp"
+#include "forms/boundary_space_data.hpp"
 #include "ir/builder.hpp"
 #include "operators/composed_impl.hpp"
+#include "operators/exterior_channel.hpp"
 #include "operators/node_helpers.hpp"
 
 namespace declib::detail {
@@ -52,7 +55,7 @@ ComposedPtr argument_graph(const ComposedOperator& G, std::size_t i, int s, cons
 }
 
 // The derivative of a StatementNode in input s at the forms x (by reference).
-class StatementDerivative final : public LinearOperator {
+class StatementDerivative final : public LinearOperator, public InjectsData {
 public:
     StatementDerivative(std::shared_ptr<const StatementNode> node, int s, std::vector<const Form*> x)
         : node_(std::move(node)), s_(s), x_(std::move(x)),
@@ -70,7 +73,8 @@ public:
     {
         check_args(z, w);
         if (!node_->reads_data(s_)) z.clear_data();
-        run(OwnStatements::Part::Adjoint, w, z);
+        if (node_->writes_data()) run(OwnStatements::Part::Adjoint, written_data_form(w), z);
+        else run(OwnStatements::Part::Adjoint, w, z);
     }
     Mat assemble(MatType type) const override
     {
@@ -81,6 +85,8 @@ public:
         return node_->own_.assemble(node, s_, rule_, x_, type);
     }
     bool reads_boundary_data() const noexcept override { return node_->reads_data(s_); }
+    bool writes_boundary_data() const noexcept override { return node_->writes_data(); }
+    bool injects_data() const override { return node_->injects_data(s_); }
     bool has_data_transpose() const noexcept override { return true; }
     std::string name() const override { return "d(" + node_->name() + ")"; }
     // In a graph: the derivative of the node with the forms of the point as parameters.
@@ -153,31 +159,44 @@ bool StatementNode::has_second_derivative(int s, int t) const noexcept
 void StatementNode::second(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u, Form& y,
                            bool transpose) const
 {
+    const auto zero = [this](int q) { return !in(q).read || in(q).flat; };
+    if (zero(s) || zero(t)) {
+        y.fill(0);
+        y.clear_data();
+        return;
+    }
     using Part = OwnStatements::Part;
+    const auto rule = has_exact_derivative(s) && has_exact_derivative(t) ? Linearization::Exact : Linearization::Piecewise;
     auto& own = tangents_[s];
     if (!own) own = std::make_unique<OwnStatements>();
     std::vector<const Form*> at = x;
     at.push_back(&v);
-    at.push_back(&u);
+    std::optional<Form> written;
+    if (transpose && writes_data()) written.emplace(written_data_form(u));
+    at.push_back(written ? &*written : &u);
     if (transpose && !reads_data(t)) y.clear_data();
-    own->run([this, s] { return derivative_node(own_node(*this), s, Linearization::Exact, false); },
-             transpose ? Part::Adjoint : Part::Tangent, t, Linearization::Exact, at, y);
+    own->run([this, s, rule] { return derivative_node(own_node(*this), s, rule, false); },
+             transpose ? Part::Adjoint : Part::Tangent, t, rule, at, y);
 }
 
 void StatementNode::apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v,
                                             const Form& u, Form& y) const
 {
-    if (NaryOperator::has_second_derivative(s, t) || !twice_differentiable())
+    if (NaryOperator::has_second_derivative(s, t) || !twice_differentiable()) {
         NaryOperator::apply_second_derivative(s, t, x, v, u, y);
-    else second(s, t, x, v, u, y, false);
+        if (is_affine()) y.clear_data();
+    } else
+        second(s, t, x, v, u, y, false);
 }
 
 void StatementNode::apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x,
                                                       const Form& v, const Form& w, Form& z) const
 {
-    if (NaryOperator::has_second_derivative(s, t) || !twice_differentiable())
+    if (NaryOperator::has_second_derivative(s, t) || !twice_differentiable()) {
         NaryOperator::apply_second_derivative_transpose(s, t, x, v, w, z);
-    else second(s, t, x, v, w, z, true);
+        if (is_affine()) z.clear_data();
+    } else
+        second(s, t, x, v, w, z, true);
 }
 
 namespace {

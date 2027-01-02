@@ -1430,6 +1430,12 @@ cores, so entries running side by side would share them.
    d on the dual complex written with reads of the natural boundary data
    against ``ExteriorDerivative`` (action and transpose with data, matrix)
    and the data contract of a nonlinear operator of the same reads;
+   natural boundary data of the result in 1D-3D with every layout: an operator
+   that copies those of an input against ``Form::copy_boundary_values_from()``
+   (the elements beyond two walls included), one that computes them from the
+   values next to the wall and from the data of an input, its derivatives and
+   second derivatives by differences and against their transposes with data,
+   and a graph and a product whose :math:`d` reads them, with their matrices;
    exterior values beyond walls; a table along an axis and linear
    combinations against values written out by hand; sums over the grid (a
    deviation scaled by the standard deviation, a sum of a value that holds
@@ -1440,7 +1446,9 @@ cores, so entries running side by side would share them.
    ``where_defined()`` keeps the derivatives exact and gives NaN outside the
    domain.
    ``test_contract.cpp`` (``Contract.StencilOperatorNode``) holds the
-   contract of its derivatives on every degree, orientation and mapping.
+   contract of its derivatives on every degree, orientation and mapping, and
+   ``Contract.StencilOperatorWithDataNode`` that of one that writes natural
+   boundary data, alone and before :math:`d`.
 ``test_flux_limiter.cpp``
    ``FaceValue``, ``NeighbourExtremum`` and ``FluxLimiter`` in 1D-3D on
    periodic and bounded grids with both mappings: constants, the donor cell
@@ -1927,7 +1935,9 @@ cores, so entries running side by side would share them.
    (the linear operator and the Jacobian are the linear part); dual-hosted
    forms closed by boundary fluxes (rates for every reconstruction, the
    Jacobian is the linear part, the densities telescope to the boundary
-   flux); narrow stencils rejected. The rates are checked on every axis
+   flux, and operators and Jacobians that follow the form when it gets
+   inflow data and the velocity when it changes); narrow stencils
+   rejected. The rates are checked on every axis
    layout, with the thresholds of the cells that are irregular at the wall
    on each (half dual cells, :math:`3h/2` primal cells, or the moved
    vertices of the shifted layouts).
@@ -2072,7 +2082,8 @@ cores, so entries running side by side would share them.
    (the circulation tendency on ``d0(B_r) + QF``, whose value carries the
    wall data, the open PV and
    radiation flux feeding ``-dT1`` and Q) pass a tangent/adjoint test that
-   pairs the data parts.
+   pairs the data parts,
+   and the matrices of the first graph match its action (what d reads of the walls' data included).
 ``test_trisk_kinetic.cpp``
    The TRiSK kinetic energies against the Hollingsworth instability, on
    periodic, box, channel and stretched grids and a perturbed periodic map
@@ -2463,7 +2474,7 @@ the decorator ``stencil_operator`` from Python: d as a stencil against
 coefficient (derivatives against the contract, adjoint and second
 derivatives in a graph, the node's second derivatives against their
 transposes), selects and piecewise inputs, ``where_defined``, natural
-boundary data, exterior values, tables, combinations and sums over the grid
+boundary data read and written, exterior values, tables, combinations and sums over the grid
 against known values, refusals, and an exception of the definition passed through.
 
 ``python/tests/test_limiters.py`` checks ``FluxLimiter``, ``LimitedFlux``,

@@ -452,45 +452,6 @@ TriskSlotLift trisk_slot_lift(const FormSpace& t1, const FormSpace& s1, const st
     return out;
 }
 
-void add_slot_lift(const FormSpace& s1, const std::vector<int>& row, const std::vector<int>& col,
-                   const std::vector<Real>& w, const Form& x, Vec y, const std::vector<PetscScalar>* coef)
-{
-    DM dm = s1.dm();
-    Vec loc;
-    DECLIB_PETSC(DMGetLocalVector(dm, &loc));
-    DECLIB_PETSC(VecSet(loc, 0));
-    PetscScalar* a;
-    const PetscScalar* xa;
-    Vec xl = x.local_vec();
-    DECLIB_PETSC(VecGetArray(loc, &a));
-    DECLIB_PETSC(VecGetArrayRead(xl, &xa));
-    for (std::size_t k = 0; k < w.size(); ++k)
-        a[row[k]] += w[k] * (coef ? (*coef)[k] : PetscScalar(1)) * xa[col[k]];
-    DECLIB_PETSC(VecRestoreArrayRead(xl, &xa));
-    DECLIB_PETSC(VecRestoreArray(loc, &a));
-    DECLIB_PETSC(DMLocalToGlobal(dm, loc, ADD_VALUES, y));
-    DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
-}
-
-void slot_lift_transpose(const std::vector<int>& row, const std::vector<int>& col, const std::vector<Real>& w,
-                         const Form& y, Form& x, const std::vector<PetscScalar>* coef)
-{
-    x.clear_exterior_values();
-    Vec xl = x.local_vec();
-    stag::detail::outside_scale(x.space().dm(), xl, 0);
-    PetscScalar* a;
-    const PetscScalar* ya;
-    Vec yl = y.local_vec();
-    DECLIB_PETSC(VecGetArray(xl, &a));
-    DECLIB_PETSC(VecGetArrayRead(yl, &ya));
-    // Each entry on one rank (its row is owned there): the fold sums the copies.
-    for (std::size_t k = 0; k < w.size(); ++k)
-        a[col[k]] += w[k] * (coef ? (*coef)[k] : PetscScalar(1)) * ya[row[k]];
-    DECLIB_PETSC(VecRestoreArrayRead(yl, &ya));
-    DECLIB_PETSC(VecRestoreArray(xl, &a));
-    FormBoundaryWriter::mark_covector(x);
-}
-
 Mat assemble_trisk(DM ydm, DM xdm, const TriskCoo& coo, MatType type)
 {
     std::vector<PetscInt> ri = coo.ri, ci = coo.ci;

@@ -15,8 +15,8 @@
 namespace declib::detail {
 
 // A node whose value, derivatives and matrices all come from lower(). It
-// writes no natural boundary data and no exterior values. The flags of the
-// inputs are the same on every rank.
+// writes no exterior values, and natural boundary data only where
+// writes_data() says so. The flags of the inputs are the same on every rank.
 class StatementNode : public NaryOperator {
 public:
     struct Input {

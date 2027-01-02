@@ -661,7 +661,9 @@ struct ComposedOptions {
  * boundary data and exterior values included, so applying the composed
  * operator is affine where its operators are; intermediate forms carry
  * whatever the operators write. Jacobians, like every matrix of the
- * library, hold the linear part.
+ * library, hold the linear part in the owned values, with what reaches the
+ * result through boundary data that one node computes from them and another
+ * reads.
  *
  * **Several outputs.** create() also takes a list of outputs, which may
  * share nodes. The operator then maps a MultiForm of arguments (domains())

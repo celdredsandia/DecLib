@@ -1106,6 +1106,49 @@ TEST(Contract, StencilOperatorNode)
             }
 }
 
+TEST(Contract, StencilOperatorWithDataNode)
+{
+    // The derivatives of a stencil operator (x, g) -> x + exp(x) g that writes natural boundary data of its result,
+    // from the values next to the wall and from the data of g, in both inputs; and the Jacobian of d of it, whose
+    // matrix holds the values that pass through those data.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m);
+                for (int k = 0; k < n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        if (V->cells().complex != Complex::Dual) continue;
+                        const auto S = StencilOperator::create(
+                            {V, V}, V,
+                            [](Stencil& s) {
+                                for (unsigned st : s.range_strata()) {
+                                    s.assign(st, s.read(0, st) + stencil_math::exp(s.read(0, st)) * s.read(1, st));
+                                    for (int a = 0; a < s.dimension(); ++a)
+                                        for (Side side : {Side::Low, Side::High}) {
+                                            if (!((st >> a) & 1u)) continue;
+                                            std::array<int, 3> in{0, 0, 0};
+                                            in[static_cast<std::size_t>(a)] = side == Side::Low ? 1 : -1;
+                                            const auto x = s.read(0, st, in);
+                                            s.write_data(a, side, st, x * x * s.read(1, st, {0, 0, 0}, 0, Beyond::NaturalData) + x);
+                                        }
+                                }
+                            },
+                            "stencil node with data", {}, ComposedOptions{Evaluation::PerNode});
+                        const Form x = test::random_form(V);
+                        Form g = test::random_form(V);
+                        test::detail::give_natural_data(g, 0.4);
+                        const std::string w = label(n, m, periodic, kname("stencil node with data", k, o));
+                        check_linear_contract(S->derivative(0, {&x, &g}), w + " in x");
+                        check_linear_contract(S->derivative(1, {&x, &g}), w + " in g");
+                        const Expr X = Expr::argument(V, "x");
+                        const auto G = ComposedOperator::create((*ExteriorDerivative::create(V))((*S)({X, Expr::parameter(g)})),
+                                                                {X}, "d of it", ComposedOptions{Evaluation::PerNode});
+                        check_linear_contract(G->jacobian(x), w + ", d of it");
+                    }
+            }
+}
+
 TEST(Contract, GlobalSpaceLeaves)
 {
     // The Jacobian of a graph in numbers of a GlobalSpace and a field: a block operator with a column of
