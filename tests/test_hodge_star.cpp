@@ -76,9 +76,10 @@ TEST(HodgeStar, UnsupportedSchemes)
 {
     const auto M = test::make_manifold(2, 4, true);
     EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(3)), TypeError);
-    // The boundary star has no high-order scheme.
-    EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(4)),
+    // The boundary star has the same orders.
+    EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(3)),
                  TypeError);
+    EXPECT_NO_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(4)));
 }
 
 // ------------------------------------------------------------ high-order stars
