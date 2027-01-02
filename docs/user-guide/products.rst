@@ -2167,7 +2167,8 @@ in the units of :math:`u^b`. Far from :math:`u^b = 0` compared with
 :math:`\delta` both smooth switches pick one side (``Tanh`` to round-off
 once :math:`|u| \gtrsim 20\delta`, ``Algebraic`` with algebraic tails).
 Both one-sided reconstructions have the scheme's order, so a smooth switch
-keeps it. The upwind reconstruction stays linear in the form; WENO weights
+keeps it. The upwind reconstruction stays linear in the form (without limits
+of its product correction, see `Bound-preserving limiters`_); WENO weights
 are still taken per side. The centered reconstruction ignores the switch,
 and on a non-periodic boundary the inflow or outflow choice still follows
 the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
@@ -2235,10 +2236,13 @@ imports is not negative and what it exports is at most :math:`\kappa` times
 its density, so a forward Euler step keeps nonnegative densities
 nonnegative if :math:`\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le
 |c|` in every cell, and strong-stability-preserving Runge–Kutta methods
-inherit the bound. The upwind reconstruction keeps it already at velocity
-order 2 and gets no limiter (the product correction of the higher velocity
-orders, below, is then not limited either); the centered reconstruction is
-not upwind-biased and throws ``TypeError``.
+inherit the bound. The face values of the upwind reconstruction keep it by
+themselves, so at velocity order 2 nothing is limited and the scheme stays
+linear in the form. The product correction of the higher velocity orders
+(below) does not keep it and is clipped, as for the other reconstructions:
+with a ``FaceBound`` or a mixing ratio the upwind scheme is then nonlinear in
+the form, with the derivatives of the active branch. The centered
+reconstruction is not upwind-biased and throws ``TypeError``.
 
 **Mixing ratio** (:cpp:struct:`declib::MixingRatio`, passed to
 ``InteriorProduct::create`` or as ``LieOptions::mixing_ratio``): a density
@@ -2363,8 +2367,10 @@ reconstruction. ``lower`` and ``upper`` add global bounds of
 ``FaceBound`` is needed. On a mapped geometry the operator takes the path of
 ``ExtrusionOptions::geometric_carrier``: physical densities moved by the
 physical flux. At velocity order 6 the product correction is that of order 4,
-as with a face bound. The upwind reconstruction gets no limiter and keeps the
-bounds at velocity order 2. Not with a reference state (``TypeError``).
+as with a face bound. Of the upwind reconstruction only that correction is
+limited: its face values keep the bounds by themselves. With an offset
+reference the deviation is reconstructed and the whole density bounded
+(`Limiters with a reference`_).
 Densities on the dual complex of a bounded grid: :ref:`Cells cut by walls
 <bounds-in-cut-cells>`.
 
@@ -3572,6 +3578,26 @@ walls as :ref:`described there <references-in-cut-cells>`):
   is clipped. ``FaceBound::Positive`` then bounds the carrier's face values
   as without a reference; with both bounds infinite it throws
   ``TypeError``.
+- Local bounds of a density (``MixingRatio::volume()``) with an offset
+  reference. The ratio is the whole density :math:`\sigma_c = \alpha_c / |c|`
+  and the reference's ratios are its densities, so the clip starts from
+  :math:`r_f + w_u` where that lies in the interval of the neighbours' range,
+  from :math:`\sigma_u` otherwise. Each Euler step keeps the whole density in
+  that range, under the time step without a reference, while the
+  reconstruction reads the deviation: a depth over topography keeps the face
+  values :math:`r_f + c` of a lake at rest and gets no new extrema.
+  ``lower = 0`` makes it nonnegative. The product correction is that of the
+  whole density, as with an offset reference and no bounds; the centered faces
+  of the reference and the supplied ones are both taken. The bounds are always
+  on (the local ones need no finite ``lower`` or ``upper``).
+
+  The bounds are those of the density and do not know the reference, so they
+  act on the reference too where its own face values leave them: at every
+  extremum of a hilly bottom with ``RatioBounds::Local``, which then loses the
+  balance there. ``SmoothExtrema`` with ``ratio_relaxation = 1`` keeps the lake
+  over extrema that the grid resolves (the default 0.5 is just short of what
+  centered faces need), and ``Global`` with ``lower = 0`` over any bottom that
+  is wet.
 
 A limited face value is written as weights over the deviation plus a
 constant per face, frozen together and computed in one pass of the kernel
@@ -3808,7 +3834,8 @@ statements), and its matrix is generated as well.
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
-- centered and upwind (linear);
+- centered and upwind (linear; not upwind with a face bound or a mixing ratio
+  above velocity order 2, whose product correction is clipped);
 - without a face bound: every WENO weight rule (Jiang–Shu, Z, Z+,
   central-upwind), the adaptive-order rules, and TENO with
   ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip and
@@ -4258,7 +4285,8 @@ exactly for every scheme: closed forms stay closed.
 - :cpp:func:`declib::lie_derivative` returns :math:`L_X` as a
   :cpp:class:`declib::LinearOperator`, with matrices, for the schemes that
   are linear in the form: centered and upwind
-  (``InteriorScheme::is_linear_in_form``). It throws for WENO.
+  (``InteriorScheme::is_linear_in_form``). It throws for WENO, and for upwind
+  with a face bound above velocity order 2.
 
 Both hold :math:`X` by reference and follow its changes; with upwind the
 upwind side follows the sign of :math:`X`. On 0-forms, where
@@ -6244,7 +6272,7 @@ interpolates the velocity between the faces, and the step that keeps a density n
 Where walls meet on those layouts the limited closure takes the velocity of the cut faces themselves, so there it differs
 from the closure without a limiter.
 
-*Limits.* ``MixingRatio::volume()`` with a reference throws ``TypeError``, as elsewhere. ``WallFlux`` needs a
+*Limits.* ``WallFlux`` needs a
 stencil width of 3, and three cells along each bounded axis; ``FaceBound::Monotone`` on a density with a carrier
 is ``Positive`` here. Tests: ``WallFlux.*``, ``RatioLimitedFlux.*``, ``CutCellBounds.*``, ``CutCellReferences.*``.
 

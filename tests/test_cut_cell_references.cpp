@@ -280,6 +280,39 @@ TEST(CutCellReferences, BoundsOfARatioReference)
         }
 }
 
+TEST(CutCellReferences, LocalBoundsOfTheWholeDensity)
+{
+    // The volume form as the carrier: the whole density keeps the range of its neighbours, however far the reference is from
+    // it. With wide global bounds the product is that of the reference state alone.
+    for (const Grid& g : all_grids())
+        for (bool open : {false, true}) {
+            SCOPED_TRACE(describe(g) + (open ? " open" : " closed"));
+            Real unlimited = 0;
+            for (int draw = 0; draw < 6 && unlimited <= 1e-3; ++draw) {
+                Problem p = setup(g, false);
+                Form ref = p.V->from_function(profile(), FieldKind::Components);
+                if (open) ref.set_exterior_values(profile(), FieldKind::Components);
+                else
+                    for (Form* f : {&p.alpha, &p.rho}) f->clear_exterior_values();
+                const auto local = scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped),
+                           global = scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Global, g.mapped);
+                const Carrier c = carry(p, false, local);
+                LieOptions o = with_reference({&ref});
+                const auto plain = LieDerivative::create(p.X, p.V, local, o);
+                const Real dt = 0.5 / c.outflow;
+                o.mixing_ratio = MixingRatio::volume();
+                EXPECT_LT(violation_of_step(p, c, *LieDerivative::create(p.X, p.V, local, o), dt), 1e-12);
+                unlimited = violation_of_step(p, c, *plain, dt);
+                // (Wide: on irregular layouts the product interpolates the velocity of a cut face, which the volume's flux
+                // does not, so that the ratio of the two fluxes is large where the face's own velocity is small.)
+                o.mixing_ratio = MixingRatio::volume(-1e9, 1e9);
+                const Form want = (*plain)(p.alpha);
+                EXPECT_LT(distance(g, (*LieDerivative::create(p.X, p.V, global, o))(p.alpha), want), 1e-11 * want.norm_max());
+            }
+            EXPECT_GT(unlimited, 1e-3);
+        }
+}
+
 TEST(CutCellReferences, DensitiesStayNonnegative)
 {
     // FaceBound::Positive on the total density: a step that takes no more than 1/kappa of a cell leaves nothing negative,
@@ -406,8 +439,9 @@ namespace {
 // nonnegative total density, and the flux limiter.
 // FaceValues is an offset reference with supplied faces, Carrier a ratio reference whose carrier has a FaceBound, and
 // Faces both that and supplied ratios, with a velocity of order four.
-enum class Kind { Plain, Ratio, Positive, Step, FaceValues, Carrier, Faces };
-constexpr Kind kinds[] = {Kind::Plain, Kind::Ratio, Kind::Positive, Kind::Step};
+// Volume has local bounds of the whole density, the volume form its carrier.
+enum class Kind { Plain, Ratio, Positive, Step, Volume, FaceValues, Carrier, Faces };
+constexpr Kind kinds[] = {Kind::Plain, Kind::Ratio, Kind::Positive, Kind::Step, Kind::Volume};
 
 struct Transport {
     Stratified s;
@@ -423,8 +457,9 @@ struct Transport {
           scheme_of(scheme(Reconstruction::WENO, RatioNeighbourhood::Axis, RatioBounds::Local, g.mapped))
     {
         options.reference = {&s.ref};
-        if (k == Kind::Positive) {
-            scheme_of = positive(Reconstruction::WENO, g.mapped);
+        if (k == Kind::Positive || k == Kind::Volume) {
+            if (k == Kind::Positive) scheme_of = positive(Reconstruction::WENO, g.mapped);
+            else options.mixing_ratio = MixingRatio::volume(0);
             // Some of the cells are nearly empty.
             const Form a = valuewise::multiply(s.p.alpha, valuewise::max(shifted(test::random_form(s.p.V), 0, 1), shifted(s.ref, 0.01, 0)));
             VecCopy(a.global_vec(), s.p.alpha.global_vec());
@@ -605,7 +640,7 @@ TEST(CutCellReferences, DerivativeInTheVectorField)
 {
     for (const Grid& g : {Grid{1, AxisLayout::UniformPrimal, false}, Grid{2, AxisLayout::UniformDual, true},
                           Grid{2, AxisLayout::UniformPrimal, false, true}})
-        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Step}) {
+        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Step, Kind::Volume}) {
             const Transport t(g, k);
             const auto L = t.lie();
             SCOPED_TRACE(describe(g) + " " + L->name());
@@ -879,7 +914,7 @@ TEST(CutCellReferences, LimitersAreStencilStatements)
 {
     // The transport and its tangent are generated loops throughout.
     for (int n : {1, 2, 3})
-        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Step, Kind::Carrier, Kind::Faces}) {
+        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Step, Kind::Volume, Kind::Carrier, Kind::Faces}) {
             const Transport t({n, AxisLayout::UniformPrimal, false}, k, true, 3);
             const auto L = t.lie();
             SCOPED_TRACE(std::to_string(n) + "D " + L->name());
@@ -894,7 +929,7 @@ TEST(CutCellReferences, InteriorProductsGiveTheFluxesInside)
 {
     // With closed walls the derivative of the limited flux is L_X alpha; open walls add what passes them.
     for (const Grid& g : all_grids())
-        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Carrier, Kind::Faces})
+        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Volume, Kind::Carrier, Kind::Faces})
             for (bool open : {false, true}) {
                 const Transport t(g, k, open, 3);
                 const auto ik = t.product();
@@ -908,7 +943,7 @@ TEST(CutCellReferences, InteriorProductsGiveTheFluxesInside)
 TEST(CutCellReferences, InteriorProductDerivatives)
 {
     for (const Grid& g : {Grid{1, AxisLayout::UniformPrimal, false}, Grid{2, AxisLayout::UniformPrimal, true, true}})
-        for (Kind k : {Kind::Ratio, Kind::Positive}) {
+        for (Kind k : {Kind::Ratio, Kind::Positive, Kind::Volume}) {
             const Transport t(g, k);
             const auto ik = t.product();
             SCOPED_TRACE(describe(g) + " " + ik->name());
@@ -939,7 +974,10 @@ TEST(CutCellReferences, Refusals)
     bounded.bound = FaceBound::SmoothExtrema; // (Monotone: tests/test_zero_form_bounds.cpp)
     refuse(ExtrusionScheme::create(bounded), o);
     o.mixing_ratio = MixingRatio::volume(0.0);
+    EXPECT_NO_THROW((void)LieDerivative::create(p.X, p.V, weno, o));
+    o.reference.carrier = &t.rref; // the volume form bounds the density itself
     refuse(weno, o);
+    o.reference.carrier = nullptr;
     o.mixing_ratio = MixingRatio{&p.rho, 0.0};
     refuse(weno, o); // needs a ratio reference
     o.reference.carrier = &t.rref;

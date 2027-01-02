@@ -697,10 +697,11 @@ Chris's go. Steps 3, 4, 5 and 6 are independent once step 1 is in.
    - the volume carrier takes the path of `geometric_carrier` on mapped
      grids, and that path of a flux velocity now lowers to the stencil
      representation (both for the volume form and for plain schemes);
-   - the volume carrier with a reference state is left out (`TODO.md`);
+   - the volume carrier with a reference state is left out (added since:
+     section Q);
    - `Reconstruction::Upwind` gets no limiter in the library, so every
      bound holds for it at velocity order 2 only: its higher-order product
-     correction is not clipped (`TODO.md`).
+     correction is not clipped. *Clipped since (section Q).*
 2. **Smooth extrema, and the study with the library.** The study driver
    gains the limiter tokens; the three relaxations of F.2 are measured
    and one is added; `FINDINGS.md` sections 1 and 2. *Done in pull request
@@ -981,3 +982,31 @@ decision.
   (2019): communication-efficient property preservation.
 - Kuzmin, Comput. Methods Appl. Mech. Engrg. 361 (2020): monolithic
   convex limiting.
+
+## Q. What the plan left open, one pull request each
+
+Chris, 2027-01-01: "Let's do all of them!" (the items of this plan in
+`TODO.md`).
+
+1. **The upwind reconstruction above velocity order 2.** Its face values keep
+   every bound by themselves; its product correction did not, and `FaceBound`
+   and `MixingRatio` were ignored without a reference state. The correction
+   is now clipped as that of the other reconstructions. Notes:
+   - the scheme is then nonlinear in the form, with the derivative of the
+     active branch: `is_linear_in_form()` is false for the pair, and
+     `fix_left()` and `lie_derivative()` throw. In 1D and for 1-forms, which
+     have no correction, the operator stays linear;
+   - only the correction is clipped. Clipping the face value toward the
+     upwind value, which it equals, divides one round-off by another and left
+     noise up to 1e-6 in the second derivatives.
+2. **The volume form as a carrier with a reference state.** The deviation from
+   an offset reference is reconstructed and the whole density bounded, on
+   every stencil, on mapped grids and in cells cut by walls. Notes:
+   - it is the clip of a ratio reference whose ratios are the reference's
+     densities, except for the product correction, which is that of the whole
+     density, so that without an active bound the operator is the one of the
+     reference alone;
+   - the bounds do not know the reference: strict local bounds clip a lake at
+     rest over every extremum of the bottom. `RatioBounds::SmoothExtrema`
+     keeps it where the grid resolves the extremum, with `ratio_relaxation`
+     1: centered faces need the whole curvature, the default gives half.
