@@ -71,7 +71,9 @@ def test_quadratic_forms():
     Q = dl.ComposedFunctional(0.5 * dl.quadratic(u, star(u)), [u])
     P = dl.ComposedFunctional(0.5 * dl.pair(u, star(u)), [u])
     assert Q(x) == pytest.approx(P(x), rel=1e-13)
-    assert max_diff(Q.gradient(x), star(x)) < 1e-13
+    g = V1.dual_space().zeros()
+    Q.gradient(x, g)
+    assert max_diff(g, star(x)) < 1e-13
     with pytest.raises(TypeError):
         dl.quadratic(u, u)
 
