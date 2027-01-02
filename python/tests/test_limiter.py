@@ -214,6 +214,35 @@ def test_derivative_of_the_limited_transport(volume):
     check_linear(J)
 
 
+@pytest.mark.parametrize("volume", [False, True])
+def test_upwind_product_correction_is_limited(volume):
+    # Above velocity order 2 the limits clip the product correction of the upwind scheme, which is then nonlinear in
+    # the form: a step from random empty and full cells stays positive, and without the limits it does not.
+    M = manifold(2, 16, mapping=dl.GridMapping.twisted_on_primal(), stencil_width=3)
+    V, XS = M.space(2, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    X, a = random_form(XS, 3), random_form(V, 4)
+    a.vec.setArray(np.where(a.vec.getArray() > 0, 1.0, 0.0) / V.global_size)
+    dt = 0.2 / (4 * V.global_size * X.norm("max"))  # each of the four faces lets out at most a twentieth of a cell
+
+    def smallest(scheme, **options):
+        L = dl.LieDerivative(X, V, scheme, **options)
+        y = a.copy()
+        y.axpy(-dt, L(a))
+        return L, gather(y).min() * V.global_size
+
+    free = dl.ExtrusionScheme(dl.Reconstruction.UPWIND, velocity_order=4)
+    positive = dl.ExtrusionScheme(dl.Reconstruction.UPWIND, velocity_order=4, bound=dl.FaceBound.POSITIVE)
+    assert free.is_linear_in_form and not positive.is_linear_in_form
+    assert dl.ExtrusionScheme(dl.Reconstruction.UPWIND, bound=dl.FaceBound.POSITIVE).is_linear_in_form
+    with pytest.raises(TypeError):
+        dl.lie_derivative(X, V, positive)
+    L, low = smallest(free, volume=True, lower=0.0) if volume else smallest(positive)
+    assert low > -1e-14
+    assert smallest(free)[1] < -1e-5
+    assert not L.has_exact_jacobian
+    check_nonlinear(L, a)
+
+
 def zero_form(V, f):
     """The 0-form with the values f(x) at the vertices x = i / n of the whole 1D grid."""
     a = V.zeros()

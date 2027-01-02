@@ -2089,11 +2089,19 @@ KOKKOS_INLINE_FUNCTION void recon_centered(const IxGrid& g, const IxCellMeta& ce
 }
 
 // True if the limiter (FaceBound, MixingRatio) runs for the reconstruction
-// of g: the upwind-biased ones; with a reference state the upwind one too
-// (its face value r_f + w_u of the total need not lie in the bounds).
+// of g: the upwind-biased ones. The upwind face value is in the bounds by itself, so the upwind one only with a
+// product correction, which is not, and with a reference state (its face value r_f + w_u of the total need not be).
 KOKKOS_INLINE_FUNCTION bool limit_kind(const IxGrid& g)
 {
-    return g.kind >= ReconWeno3 || (g.refkind != RefNone && g.kind == ReconUpwind);
+    return g.kind >= ReconWeno3 || (g.kind == ReconUpwind && (g.refkind != RefNone || g.product_faces));
+}
+
+// True if the face values are the upwind cells' own, which lie in every bound (an upwind reconstruction by the sign of
+// u, no reference state): the limits then act on the product correction alone. Clipping such a value toward itself would
+// divide one round-off by another, and leave noise of any size in the second derivatives.
+KOKKOS_INLINE_FUNCTION bool upwind_faces(const IxGrid& g)
+{
+    return g.kind == ReconUpwind && g.refkind == RefNone && g.upwind_switch == UpwindSign;
 }
 
 // The largest theta in [0, 1] with base + theta (target - base) in [lo, hi],
@@ -2217,6 +2225,7 @@ KOKKOS_INLINE_FUNCTION Num face_widening(const IxGrid& g, const IxCellT<Num>& ce
 template <class Num>
 KOKKOS_INLINE_FUNCTION void bound_face(const IxGrid& g, const Num* v, const Num& wider, int up, Num* lam)
 {
+    if (upwind_faces(g)) return;
     if (g.bound == BoundPositive) {
         bound_positive(g.kappa, v, up, lam);
         return;
@@ -4335,7 +4344,9 @@ KOKKOS_INLINE_FUNCTION void block_limit(const IxGrid& g, int nax, const Scalar* 
         Num lo, hi;
         face_interval(g, a, lo, hi);
         const Num w = face_widening(g, in.ac);
-        const Num th = positive ? block_positive(g.kappa, in.a0, a) : clip_theta(a, in.a0, lo - w, hi + w);
+        const Num th = upwind_faces(g) ? one
+                       : positive      ? block_positive(g.kappa, in.a0, a)
+                                       : clip_theta(a, in.a0, lo - w, hi + w);
         C[0][0] = th;
         C[0][3] = one - th;
         for (int t = 0; t < nax; ++t) C[1 + t][1 + t] = one;
@@ -4353,7 +4364,8 @@ KOKKOS_INLINE_FUNCTION void block_limit(const IxGrid& g, int nax, const Scalar* 
     // Mixing ratio: the carrier's face value rho_f0 (bounded), its correction pr (scaled by thc), the face
     // ratio sigma_0 = mu . v clipped into the ratio interval (ts), the ratio's correction scaled by ths.
     const Num& rup = in.rmc;
-    const Num thr = bounded ? block_positive(g.kappa, in.r0, rup) : one;
+    const bool plain = upwind_faces(g);
+    const Num thr = bounded && !plain ? block_positive(g.kappa, in.r0, rup) : one;
     Num rho_f0 = thr * in.r0 + (one - thr) * rup;
     if (thr < one && rup > zero) rho_f0 = in.r0 < zero ? zero : kap * rup;
     Num pr(0);
@@ -4384,12 +4396,12 @@ KOKKOS_INLINE_FUNCTION void block_limit(const IxGrid& g, int nax, const Scalar* 
     int clip = 0;
     if (rho_f0 > zero && amp <= Scalar(1e6) * ad::value(rho_f0)) {
         const Num target = ab / rho_f0;
-        ts = clip_theta(su, target, lo, hi);
+        ts = plain ? one : clip_theta(su, target, lo, hi);
         if (ts < one) clip = target > hi ? 1 : -1;
     }
     const Num sl = rho_f0 > zero ? ts / rho_f0 : zero;
     const Num mu0 = sl * thr, mum = sl * (one - thr) + (one - ts) / rup;
-    const Num sig0 = clip > 0 ? hi : clip < 0 ? lo : mu0 * in.a0 + mum * in.vmc;
+    const Num sig0 = clip > 0 ? hi : clip < 0 ? lo : plain && rho_f0 > zero ? su : mu0 * in.a0 + mum * in.vmc;
     Num ths(1);
     if (nax > 0) {
         Num ps(0);
@@ -5753,7 +5765,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                                      IxWeights weights, const Form* Xdir) const
 {
     require_blocks("assemble_in_form");
-    if (grid_.kind >= ReconWeno3 && !alpha_ref)
+    if ((grid_.kind >= ReconWeno3 || (limits_faces() && reference_.kind == RefNone)) && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get(), ind_.get());
@@ -6106,7 +6118,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
                                   IxWeights weights, const Form* Xdir) const
 {
     require_blocks("apply_frozen");
-    if (grid_.kind >= ReconWeno3 && !alpha_ref)
+    if ((grid_.kind >= ReconWeno3 || (limits_faces() && reference_.kind == RefNone)) && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
@@ -6165,7 +6177,7 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
                                              const Form* Xdir, IxWeights weights) const
 {
     require_blocks("apply_transpose_in_form");
-    if (grid_.kind >= ReconWeno3 && !alpha_ref)
+    if ((grid_.kind >= ReconWeno3 || (limits_faces() && reference_.kind == RefNone)) && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
@@ -7307,6 +7319,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
                                  d.vel[a].w[o]);
             }
         }
+        g.product_faces = g.product_faces || (g.product && grp.span);
         groups.push_back(grp);
     }
     std::shared_ptr<_p_Vec> jinv, flux_measures, physical_ma, exterior_ma;
@@ -8449,7 +8462,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             if (!g.car_unit) {
                 LNum lr[ix_slots];
                 for (int m = 0; m < ix_slots; ++m) lr[m] = lrc[s][m];
-                if (g.bound == BoundPositive) thr = positive_theta(g.kappa, rc.v, up, lr);
+                if (g.bound == BoundPositive && !upwind_faces(g)) thr = positive_theta(g.kappa, rc.v, up, lr);
                 const LNum f0 = dot(lr, rc);
                 blend_upwind(thr, up, lr);
                 const LNum rho_b = dot(lr, rc);
@@ -8466,13 +8479,14 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const LNum balanced = ratio_ref ? ad::select(beta - lo, ad::select(hi - beta, LNum(1), LNum(0)), LNum(0))
                                             : LNum(0);
             const LNum base = ratio_ref ? ad::select(balanced - LNum(1), beta, su) : su;
-            const LNum th = clip_theta(base, target, lo, hi);
+            const LNum th = upwind_faces(g) ? LNum(1) : clip_theta(base, target, lo, hi);
             LNum mu[ix_slots];
             for (int m = 0; m < ix_slots; ++m) mu[m] = th * ls[m] / rho_f;
             mu[up] += (LNum(1) - th) / rup;
             const LNum ks = ratio_ref ? ad::select(balanced - LNum(1), sf, (LNum(1) - th) * sref[up] + th * sf) : LNum(0);
             const LNum sig_free = dot(mu, cell) + ks;
-            const LNum sig_full = ad::select(th - LNum(1), sig_free, ad::select(hi - target, lo, hi));
+            const LNum sig_full =
+                upwind_faces(g) ? su : ad::select(th - LNum(1), sig_free, ad::select(hi - target, lo, hi));
             // No carrier at the face (rho_f <= 0): the upwind ratio.
             LNum mu0[ix_slots];
             for (int m = 0; m < ix_slots; ++m) mu0[m] = LNum(0);
@@ -9019,7 +9033,8 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             // The sign-upwind density of the weights' densities (vmc) and of the data (vmd, the frozen node's beta).
             const LNum vmd = ad::select(us0, at_cell(-1, c, jl), at_cell(-1, c, jr));
             const LNum vmc = frozen ? ad::select(us0, at_cell(fom, c, jl), at_cell(fom, c, jr)) : vmd;
-            const LNum thr = bounded_c ? block_positive(g.kappa, Fr.a0, rup) : one;
+            const bool plain = upwind_faces(g);
+            const LNum thr = bounded_c && !plain ? block_positive(g.kappa, Fr.a0, rup) : one;
             LNum rho_f0 = thr * Fr.a0 + (one - thr) * rup;
             // Held at a bound by the carrier's face bound: the bound itself (block_limit(), no reference).
             if (bounded_c && !ratio_ref)
@@ -9095,7 +9110,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const LNum beta = sf0 + vmc / rup;
             const LNum balanced = ratio_ref ? ad::select(beta - lo, ad::select(hi - beta, one, zero), zero) : zero;
             const LNum base = ratio_ref ? ad::select(balanced - one, beta, su) : su;
-            const LNum tsc = clip_theta(base, target, lo, hi);
+            const LNum tsc = plain ? one : clip_theta(base, target, lo, hi);
             const LNum guard = LNum(Scalar(1e6)) * rho_f0 - amp; // >= 0: no cancellation to fear
             const LNum ts = ad::select(-rho_f0, zero, ad::select(guard, tsc, zero));
             const LNum sl = ad::select(-rho_f0, zero, ts / rho_f0);
@@ -9103,7 +9118,7 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             const LNum ks = ratio_ref ? ad::select(balanced - one, sf0, (one - ts) * sref_up + ts * sf0) : zero;
             const LNum sig_free = mu0 * Fw.a0 + mum * vmc + ks;
             // Without a reference the face ratio held at a bound by the clip is the bound itself.
-            const LNum held = ad::select(tsc - one, sig_free, ad::select(hi - target, lo, hi));
+            const LNum held = plain ? su : ad::select(tsc - one, sig_free, ad::select(hi - target, lo, hi));
             const LNum sig0 =
                 ratio_ref ? sig_free : ad::select(-rho_f0, sig_free, ad::select(guard, held, sig_free));
             LNum ths = one;
@@ -9172,8 +9187,10 @@ bool InteriorKernel::lower_terms(ir::NodeBuilder& b, std::string& why, const IxL
             b0 = blended(Fw.a0, wu);
             face = frozen ? blended(F.a0, wd) : b0;
         } else {
-            LNum th;
-            if (positive) {
+            LNum th = 1;
+            if (upwind_faces(g)) {
+                // (the upwind density itself)
+            } else if (positive) {
                 th = block_positive(g.kappa, Fw.a0, a);
             } else {
                 const LNum w = widening(pencil(frozen ? weigh : data, c, d, origin));

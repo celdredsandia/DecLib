@@ -2167,7 +2167,8 @@ in the units of :math:`u^b`. Far from :math:`u^b = 0` compared with
 :math:`\delta` both smooth switches pick one side (``Tanh`` to round-off
 once :math:`|u| \gtrsim 20\delta`, ``Algebraic`` with algebraic tails).
 Both one-sided reconstructions have the scheme's order, so a smooth switch
-keeps it. The upwind reconstruction stays linear in the form; WENO weights
+keeps it. The upwind reconstruction stays linear in the form (without limits
+of its product correction, see `Bound-preserving limiters`_); WENO weights
 are still taken per side. The centered reconstruction ignores the switch,
 and on a non-periodic boundary the inflow or outflow choice still follows
 the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
@@ -2235,10 +2236,13 @@ imports is not negative and what it exports is at most :math:`\kappa` times
 its density, so a forward Euler step keeps nonnegative densities
 nonnegative if :math:`\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le
 |c|` in every cell, and strong-stability-preserving Runge–Kutta methods
-inherit the bound. The upwind reconstruction keeps it already at velocity
-order 2 and gets no limiter (the product correction of the higher velocity
-orders, below, is then not limited either); the centered reconstruction is
-not upwind-biased and throws ``TypeError``.
+inherit the bound. The face values of the upwind reconstruction keep it by
+themselves, so at velocity order 2 nothing is limited and the scheme stays
+linear in the form. The product correction of the higher velocity orders
+(below) does not keep it and is clipped, as for the other reconstructions:
+with a ``FaceBound`` or a mixing ratio the upwind scheme is then nonlinear in
+the form, with the derivatives of the active branch. The centered
+reconstruction is not upwind-biased and throws ``TypeError``.
 
 **Mixing ratio** (:cpp:struct:`declib::MixingRatio`, passed to
 ``InteriorProduct::create`` or as ``LieOptions::mixing_ratio``): a density
@@ -2363,8 +2367,8 @@ reconstruction. ``lower`` and ``upper`` add global bounds of
 ``FaceBound`` is needed. On a mapped geometry the operator takes the path of
 ``ExtrusionOptions::geometric_carrier``: physical densities moved by the
 physical flux. At velocity order 6 the product correction is that of order 4,
-as with a face bound. The upwind reconstruction gets no limiter and keeps the
-bounds at velocity order 2. Not with a reference state (``TypeError``).
+as with a face bound. Of the upwind reconstruction only that correction is
+limited: its face values keep the bounds by themselves. Not with a reference state (``TypeError``).
 Densities on the dual complex of a bounded grid: :ref:`Cells cut by walls
 <bounds-in-cut-cells>`.
 
@@ -3808,7 +3812,8 @@ statements), and its matrix is generated as well.
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
-- centered and upwind (linear);
+- centered and upwind (linear; not upwind with a face bound or a mixing ratio
+  above velocity order 2, whose product correction is clipped);
 - without a face bound: every WENO weight rule (Jiang–Shu, Z, Z+,
   central-upwind), the adaptive-order rules, and TENO with
   ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip and
@@ -4258,7 +4263,8 @@ exactly for every scheme: closed forms stay closed.
 - :cpp:func:`declib::lie_derivative` returns :math:`L_X` as a
   :cpp:class:`declib::LinearOperator`, with matrices, for the schemes that
   are linear in the form: centered and upwind
-  (``InteriorScheme::is_linear_in_form``). It throws for WENO.
+  (``InteriorScheme::is_linear_in_form``). It throws for WENO, and for upwind
+  with a face bound above velocity order 2.
 
 Both hold :math:`X` by reference and follow its changes; with upwind the
 upwind side follows the sign of :math:`X`. On 0-forms, where

@@ -417,7 +417,7 @@ TEST(VolumeCarrier, DensitiesStayInTheRangeOfTheirNeighbours)
                 if ((c.stencil == St::Directional || c.stencil == St::Sector) && n == 3) continue;
                 for (Near near : all_near)
                     for (int vo : {2, 4}) {
-                        // The upwind face values need no limiter, nor get one: velocity order 2 (no product terms).
+                        // (Upwind above order 2: TheUpwindProductCorrectionKeepsTheBounds.)
                         const bool upwind = c.r == Reconstruction::Upwind;
                         if (upwind ? vo != 2 : vo == 2 && n != 2) continue;
                         const auto sc = ExtrusionScheme::create(options(c.stencil, c.r, near, vo));
@@ -452,6 +452,44 @@ TEST(VolumeCarrier, StoredCarriersKeepTheBoundsOfEveryNeighbourhood)
                             << g.name << " " << sc->name() << ", ratio reference";
                 }
         }
+}
+
+TEST(VolumeCarrier, TheUpwindProductCorrectionKeepsTheBounds)
+{
+    // The upwind reconstruction above velocity order 2: its product correction alone leaves the range. With the
+    // volume and with a stored density as the carrier, with walls and on mapped grids.
+    for (St st : {St::Pencil, St::Block})
+        for (Near near : all_near)
+            for (int vo : {4, 6}) {
+                auto o = options(st, Reconstruction::Upwind, near, vo);
+                const auto sc = ExtrusionScheme::create(o);
+                o.bound = FaceBound::Positive;
+                const auto positive = ExtrusionScheme::create(o);
+                std::vector<Grid> grids;
+                for (bool periodic : {true, false}) grids.push_back(box(2, 16, periodic, 5));
+                if (st == St::Pencil && vo == 4) {
+                    grids.push_back(box(3, 8, true, 4));
+                    for (auto& g : mapped_grids(2, 16, 5)) grids.push_back(std::move(g));
+                }
+                for (const Grid& g : grids) {
+                    // Cells at 0.1 or 3, at random.
+                    const Form X = rough_flux(g);
+                    Form a = over(rough_density(g, -1, 1, 0), g.mu);
+                    PetscInt size;
+                    PetscScalar* v;
+                    VecGetLocalSize(a.global_vec(), &size);
+                    VecGetArray(a.global_vec(), &v);
+                    for (PetscInt i = 0; i < size; ++i) v[i] = PetscRealPart(v[i]) > 0 ? 3 : 0.1;
+                    VecRestoreArray(a.global_vec(), &v);
+                    VecPointwiseMult(a.global_vec(), a.global_vec(), g.mu.global_vec());
+                    if (has_walls(g)) a.set_exterior_values(constant(5), FieldKind::Components);
+                    const std::string what = g.name + " " + sc->name();
+                    EXPECT_LT(violation(g, sc, X, a.copy(), false, true, 2, 0.5, 5), 1e-13) << what;
+                    EXPECT_GT(violation(g, sc, X, a.copy(), false, false, 2, 0.5, 5), 1e-3) << what;
+                    if (g.name.find("terrain") != std::string::npos || g.name.find("perturbed") != std::string::npos) continue;
+                    EXPECT_LT(violation(g, positive, X, a.copy(), true, true, 2, 0.25, 5), 1e-12) << what << ", stored carrier";
+                }
+            }
 }
 
 TEST(VolumeCarrier, BackwardEulerStepsMakeNoNewExtrema)

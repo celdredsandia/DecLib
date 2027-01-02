@@ -112,6 +112,7 @@ add_executable(declib_tests
   test_wall_flux.cpp
   test_cut_cell_references.cpp
   test_adjoint_fiber_reference.cpp
+  test_upwind_limits.cpp
   test_limited_flux.cpp
   test_shared_budget.cpp
 )

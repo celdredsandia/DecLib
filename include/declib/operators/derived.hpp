@@ -464,8 +464,8 @@ struct LieOptions {
  * reconstruction: centered, upwind, WENO3, WENO5 or the WENO family. With a WENO
  * reconstruction the weights depend on the form, so \f$L_X\f$ is a
  * NonlinearOperator in \f$\alpha\f$ for a fixed vector field \f$X\f$;
- * with the centered and upwind reconstructions it is linear, and
- * lie_derivative() gives the same map as a LinearOperator.
+ * with the centered and upwind reconstructions it is linear (but for the limits of an upwind scheme's product
+ * correction, see FaceBound), and lie_derivative() gives the same map as a LinearOperator.
  *
  * Since both terms use the same interior product,
  * \f$d\, L_X = L_X\, d\f$ holds exactly for every scheme.
