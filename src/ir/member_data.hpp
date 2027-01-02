@@ -9,6 +9,7 @@
 // x (plan_groups()). Away from the walls no point q is outside, and the loops leave the second term out.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -28,6 +29,10 @@ namespace declib::ir {
 // Whether step s reads the data part or the exterior values of field f, or keeps its own only where f has some.
 bool reads_data_of(const Program& p, const Step& s, int f);
 
+// The axes with walls along which the point p + o of `stratum` can lie outside the domain, p a point of the domain that a
+// statement on `reader` writes.
+unsigned ways_out(int dim, const std::array<bool, 3>& periodic, unsigned stratum, unsigned reader, const Offset& o);
+
 class MemberData {
 public:
     explicit MemberData(Program& p);
@@ -38,8 +43,9 @@ public:
     // Whether some step has a data part or exterior values that others may read.
     [[nodiscard]] bool any() const;
     // Leaves out the statements that write the data part or the exterior values of a value nobody reads them of: neither
-    // a later step nor the program's caller. `compiled`: the steps with kernels; the others read their inputs whole.
-    void drop_unread(const std::vector<bool>& compiled);
+    // a later step nor the program's caller (unless `returned`, the caller uses the owned values of the outputs only).
+    // `compiled`: the steps with kernels; the others read their inputs whole.
+    void drop_unread(const std::vector<bool>& compiled, bool returned = true);
     // Rewrites step s so that it reads no data of `fields`, values of steps before it. False where it cannot (the step
     // stays as it was).
     bool join(std::size_t s, const std::set<int>& fields);

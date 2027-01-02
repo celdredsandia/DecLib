@@ -233,8 +233,13 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
 // false, with the reason in `why`.
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why);
 
-// Whether offset o along some non-periodic axis reaches beyond the ghost layers of the field.
+// Whether offset o along some non-periodic axis reaches beyond the ghost layers of the field, and the cells along an axis
+// of the ranks at its two ends, the fewer of them: a read that far from a cell next to a wall stays on the wall's rank
+// where they have as many.
 bool beyond_ghosts(const Field& f, const Offset& o);
+// The same from a point of the domain on `stratum` behind a high wall, whose last vertex lies next to the ghost layers.
+bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o);
+int wall_cells(DM dm, int axis);
 
 // Expression r, the value of a statement on `stratum`, with the reads that
 // reach beyond the ghost layers at a wall (from the last point) clamped

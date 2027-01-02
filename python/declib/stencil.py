@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from declib import _core
-from declib.forms import Form, FormSpace
+from declib.forms import Form, FormSpace, Side
 
 __all__ = [
     "Stencil",
@@ -171,7 +171,8 @@ class Stencil:
     axes: the vertex at offset ``(0, 0)`` of an :math:`x`-edge is its low end, the one at ``(1, 0)`` its high
     end. Reads beyond a wall are zero, or the form's natural boundary data with ``beyond="natural"``;
     :meth:`~declib.stencil.Stencil.exterior` reads its exterior values; periodic axes wrap. A stratum (or component) of the range the
-    definition does not assign is zero.
+    definition does not assign is zero. With :meth:`~declib.stencil.Stencil.write_data` the result carries natural
+    boundary data as well.
     """
 
     def __init__(self, impl):
@@ -304,6 +305,22 @@ class Stencil:
             value = self.constant(value)
         self._impl.assign(stratum, value._impl, component)
 
+    def write_data(self, axis: int, side: Side, stratum: int, value: StencilValue | float, component: int = 0) -> None:
+        """The natural boundary data of the result at the wall on side ``side`` of axis ``axis``: ``value`` on the
+        elements of ``stratum`` just beyond that wall.
+
+        Mirror of :cpp:func:`declib::Stencil::write_data`. The point is the element beyond the wall, so the element
+        next to it in the domain is at offset ``+1`` (low side) or ``-1`` (high side) along ``axis``, and
+        ``beyond="natural"`` reads the data of an input at offset 0. The result carries data as soon as the
+        definition writes some; walls it does not name get zero, and the elements beyond two walls are derived from
+        the others, as :meth:`~declib.forms.Form.set_boundary_values` does. On a periodic axis the call does nothing.
+        Raises ``TypeError`` for a range hosted on the primal complex, a stratum that the range does not have or that
+        does not extend along ``axis``, a value that reads exterior values, or a second value for the same
+        elements."""
+        if not isinstance(value, StencilValue):
+            value = self.constant(value)
+        self._impl.write_data(axis, side == Side.HIGH, stratum, value._impl, component)
+
 
 class StencilOperator:
     r"""An operator :math:`y = G(x_0, \dots, x_{k-1})` written as statements on the grid.
@@ -398,6 +415,11 @@ class StencilOperator:
     def reads_data(self, s: int) -> bool:
         """Whether the statements read the natural boundary data or the exterior values of input ``s``."""
         return self._impl.reads_data(s)
+
+    @property
+    def writes_data(self) -> bool:
+        """Whether the statements write natural boundary data of the result (:meth:`~declib.stencil.Stencil.write_data`)."""
+        return self._impl.writes_data()
 
     def apply(self, *x: Form) -> Form:
         r""":math:`G(x_0, \dots)`, a new form of ``range``."""

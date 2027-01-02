@@ -70,13 +70,12 @@ struct DataSiteSpec {
 // corners as Form::set_boundary_values() writes them.
 [[nodiscard]] NaryPtr data_site_node(std::shared_ptr<const DataSiteSpec> spec);
 
-// The values of the sites of `spec` at `x` (one per site, in order).
-[[nodiscard]] std::vector<Real> data_site_values(const DataSiteSpec& spec, const std::vector<const Form*>& x);
+// y with the natural data of node(x), whose base is y itself (its values stay).
+void replace_data(const NaryOperator& node, const std::vector<const Form*>& x, Form& y);
 
 // The covector in field v (of the space V, whose natural data have derived corners) as written_data_covector() gives
 // it, by read of v: the value there and what the cells where walls meet pass back to it, read next to it. -1 for the
-// strata that receive nothing. Collective.
-// `fits` becomes false where such a cell can lie beyond the ghost layers.
+// strata that receive nothing. `fits` becomes false where such a cell can lie beyond the ghost layers. Collective.
 [[nodiscard]] std::function<ir::Ref(const ir::Access&)> corner_covector(ir::Program& p, const SpacePtr& V, int v, bool& fits);
 
 // The natural data of a form of V as Form::set_boundary_values() completes them, by stratum and component of a cell

@@ -837,10 +837,17 @@ std::vector<Statement> tangent_statements(Program& p, const std::vector<Statemen
     return s;
 }
 
-namespace {
+int wall_cells(DM dm, int axis)
+{
+    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+    PetscInt ranks[3] = {1, 1, 1}, dim = 0;
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &ranks[0], dim > 1 ? &ranks[1] : nullptr, dim > 2 ? &ranks[2] : nullptr));
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], dim > 1 ? &l[1] : nullptr, dim > 2 ? &l[2] : nullptr));
+    const auto a = static_cast<std::size_t>(axis);
+    return static_cast<int>(std::min(l[a][0], l[a][ranks[a] - 1]));
+}
 
-// Whether offset o from a point of the domain on `stratum` reaches beyond the ghost layers behind a high wall, whose
-// last vertex lies next to them.
 bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
 {
     const auto per = periodic_axes(f.dm);
@@ -849,8 +856,6 @@ bool beyond_last_ghosts(const Field& f, unsigned stratum, const Offset& o)
         if (!per[ax] && o[ax] > w - ((stratum >> ax) & 1u ? 0 : 1)) return true;
     return false;
 }
-
-} // namespace
 
 bool beyond_ghosts(const Field& f, const Offset& o)
 {
@@ -926,7 +931,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
         std::function<void(Ref)> walk = [&](Ref x) {
             if (!seen.insert(x)) return;
             const Node& n = p.node(x);
-            if (n.op == Op::Guard && !ext_st && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
+            if (n.op == Op::Guard && !ext_st && !out_st && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted))
                 throw Error("ir: a statement whose reads are cut off at the ghosted box has no gather-form adjoint");
             for (Ref c : operands(n))
                 if (c >= 0) walk(c);
@@ -943,7 +948,7 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
             const Ref d = sets.partial(p, read);
             if (d < 0) continue;
             const Offset m{-a.offset[0], -a.offset[1], -a.offset[2]};
-            const Ref raw = expand || m == Offset{0, 0, 0} ? p.multiply(shifted(p, d, m, &shifts), cot(st, m)) : d;
+            Ref raw = expand || m == Offset{0, 0, 0} ? p.multiply(shifted(p, d, m, &shifts), cot(st, m)) : d;
             // Exterior values go to statements of their own, which keep their expanded values unless the
             // temporaries are stored.
             int local = -1;
@@ -955,9 +960,12 @@ std::vector<Statement> gather(Program& p, const std::vector<Statement>& forward,
                 }
             if (out_st) {
                 // The cells outside the domain that the forward statement writes: read by the covector's own
-                // cells beside the walls, and by its data part.
+                // cells beside the walls, and by its data part. Those further away than the ghost layers are in the
+                // ghosted box of the rank at the wall, which owns all cells that read them (adjoint_fits()).
                 if (a.exterior)
                     throw Error("ir::adjoint_statements: exterior values read outside the domain (adjoint_fits())");
+                if (beyond_ghosts(p.field(gf), m))
+                    raw = p.guard(p.guard(raw, gf, st.stratum, {0, 0, 0}, guard_clamped), gf, st.stratum, m, guard_ghosted);
                 if (!always_inside(p.dimension(), st.stratum, a.stratum, m)) {
                     // (From the last vertex the next cell but one beyond the wall, which is not written.)
                     const Ref read = beyond_last_ghosts(p.field(gf), a.stratum, m) ? p.guard(raw, gf, st.stratum, m, guard_ghosted) : raw;
@@ -1462,6 +1470,9 @@ bool adjoint_fits(const Program& p, const std::vector<Statement>& forward, int w
                 if (a.field == wrt && a.offset != Offset{0, 0, 0} && !cut && st.region.kind == Region::Kind::Exterior)
                     ok = false;
                 if (a.field == wrt && a.exterior && out_st) ok = false;
+                if (a.field == wrt && out_st && beyond_ghosts(p.field(wrt), a.offset))
+                    for (int ax = 0; ax < p.dimension(); ++ax)
+                        if (std::abs(a.offset[static_cast<std::size_t>(ax)]) > wall_cells(p.field(wrt).dm, ax)) ok = false;
             }
             cut = cut || (n.op == Op::Guard && (p.guards()[static_cast<std::size_t>(n.index)].axes & guard_ghosted));
             for (Ref c : operands(n))
@@ -1503,22 +1514,6 @@ std::size_t size(const Program& p, const std::vector<Statement>& statements)
     }
     return n;
 }
-
-namespace {
-
-// The cells along an axis of the ranks at its two ends, the fewer of them.
-int wall_cells(DM dm, int axis)
-{
-    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
-    PetscInt ranks[3] = {1, 1, 1}, dim = 0;
-    DECLIB_PETSC(DMGetDimension(dm, &dim));
-    DECLIB_PETSC(DMStagGetNumRanks(dm, &ranks[0], dim > 1 ? &ranks[1] : nullptr, dim > 2 ? &ranks[2] : nullptr));
-    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], dim > 1 ? &l[1] : nullptr, dim > 2 ? &l[2] : nullptr));
-    const auto a = static_cast<std::size_t>(axis);
-    return static_cast<int>(std::min(l[a][0], l[a][ranks[a] - 1]));
-}
-
-} // namespace
 
 bool reads_fit(const Program& p, const std::vector<Statement>& statements, std::string& why)
 {

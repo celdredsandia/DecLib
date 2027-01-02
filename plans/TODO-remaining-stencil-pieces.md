@@ -43,9 +43,9 @@ test keeps exact:
 | Piece | File | Lines | Runs | Section |
 |---|---|---|---|---|
 | Block, directional and sector stencils at walls and cut cells | `src/stag/interior.cpp` | 42 | hand-written loops, some in Kokkos, some on the host | C |
-| Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | 12 | hand-written, wall entries only | D |
-| Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | 17 | host, wall entries only | D |
-| TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | 25 | host, lists of boundary sites | D |
+| Fluxes and traces through the walls of dual-hosted forms | `src/stag/interior.cpp` | none left (14) | statements | D |
+| Penalties, inflow data and energy rate of `SkewLieDerivative` | `src/operators/skew.cpp` | none left (17) | statements | D |
+| TRiSK wall and open-boundary closures | `src/stag/trisk.cpp`, `src/operators/trisk_closure.cpp`, `trisk_open.cpp`, `data_sites.cpp` | none left (25) | statements | D |
 | Natural data of the Galerkin star and of its transpose | `src/stag/galerkin.cpp` | 4 | host | E |
 | Matrix-free Galerkin mass matrix (opt-in) | `src/stag/galerkin.cpp`, `src/operators/hodge_star.cpp` | 6 | Kokkos | E |
 | Collocation star in 3D between walls | `src/stag/collocation.cpp` | 14 | products of matrices; the generated chain is 1.2 to 2.6 times slower | E |
@@ -222,20 +222,22 @@ Where a block rule at walls stays slower, the plan records by how much.
 All of these write or read values on the boundary. Once boundary spaces have
 fields in the representation, each is a statement on a face stratum:
 
-- **Traces and fluxes of dual-hosted forms** (12 lines): the value outside is
+- **Traces and fluxes of dual-hosted forms** (14 lines, done): the value outside is
   a sum over the row next to the wall, the statement kind `Region::Outside`
   that natural data use.
-- **`SkewLieDerivative`** (17 lines): penalties are `tau * (trace(u) - g)` on
+- **`SkewLieDerivative`** (17 lines, done): penalties are `tau * (trace(u) - g)` on
   inflow faces, picked by the sign of the normal flux: a select. The energy
   rate is a reduction over the boundary.
-- **TRiSK closures** (25 lines): `DataSite` lists the terms of each site by
-  local index. Written as statements by class of boundary edge, they get exact
-  derivatives and run where the rest runs. The corners are classes of their
-  own.
-- **Writing data in the user's language**: `Stencil::write_data(axis, side,
-  value)` and `StencilOperator` gives its result natural data. The internal
-  statement exists (`DataWrite`); what is missing is the interface, its Python
-  binding and a test per orientation.
+- **TRiSK closures** (25 lines, done): `DataSite` lists the terms of each site by
+  local index, and the closure functions, their graph nodes and the sums over
+  the open faces all run the statements that these lists give: one per
+  product of values, with its coefficients as a field. The derivatives come
+  from the statements, so the lists are read at set-up only.
+- **Writing data in the user's language** (done): `Stencil::write_data(axis,
+  side, stratum, value)` gives the result of a `StencilOperator` natural data,
+  in C++ and Python. Its test found that matrices left out what one node of a
+  graph writes as data and the next one reads: also for the closures above. The
+  generated assembly now reads such data from the statements that write them.
 
 Done when `explain()` of GEMINA-DEC's curl form between walls shows no
 node-by-node step but the solves.

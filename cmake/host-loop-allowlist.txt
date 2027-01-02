@@ -17,19 +17,12 @@
 
 # --- Operator kernels -----------------------------------------------------------------------------
 src/stag/interior.cpp 42 kernel block, directional and sector stencils at walls and cut cells: a statement per class of a face times every cell of its block is too large to generate
-src/stag/interior.cpp 14 kernel fluxes and traces through the walls of dual-hosted forms, a closure on the entries outside
 src/stag/galerkin.cpp 3 kernel matrix-free Galerkin mass matrix, opt-in; the default star runs generated rows
 src/operators/hodge_star.cpp 3 kernel the operator around that matrix-free kernel
 src/stag/galerkin.cpp 2 kernel weights at the points and the density of WeightedMass, with the points of that matrix-free kernel
 src/operators/weighted_mass.cpp 3 kernel WeightedMass around the matrix-free kernel, and where the star's squares lie at points that are no cells
 src/stag/galerkin.cpp 4 kernel natural boundary data of the Galerkin star and its transpose
 src/stag/collocation.cpp 14 kernel collocation star as a product of assembled matrices with its boundary data, chosen where the generated chain is slower
-src/operators/skew.cpp 17 kernel boundary penalties, inflow data and energy rate of the skew-symmetric Lie derivative, over boundary entries only
-src/stag/trisk.cpp 4 kernel TRiSK boundary slots as lists of entries, over boundary entries only
-src/operators/trisk_closure.cpp 13 kernel TRiSK wall and open-boundary closures as lists of boundary sites
-src/stag/local_copy.hpp 1 kernel ghosted values read by those lists of boundary sites and by the tables of the TRiSK operators
-src/operators/trisk_open.cpp 3 kernel TRiSK open-boundary data as lists of boundary sites
-src/operators/data_sites.cpp 4 kernel derivative and transpose of those lists of boundary sites, applied alone (in graphs they are statements)
 
 # --- Functions of the user ------------------------------------------------------------------------
 include/declib/operators/pointwise.hpp 5 function value-wise functors given as C++ lambdas
@@ -52,12 +45,15 @@ src/stag/trisk.cpp 1 setup cell measures of the TRiSK weights
 src/operators/hodge_star.cpp 6 setup factors of the diagonal and SBP stars
 src/operators/linear_operator.cpp 1 setup matrix of a diagonal operator
 src/operators/composed_functional.cpp 1 setup matrix of a diagonal operator
+src/operators/skew.cpp 4 setup weights of the boundary closure of the skew-symmetric Lie derivative, found by applying i_X to unit densities
 src/operators/pairing.cpp 1 setup signs of the topological pairing
 src/operators/collocation_chain.cpp 2 setup coefficients of the generated chain
 src/operators/derived.cpp 1 setup reads the constant signs of a pairing
 src/operators/velocity_gradient.cpp 1 setup reads the face measures of a flux for the rows of the fourth-order gradient
 src/operators/trisk.cpp 3 setup scaling of the matrix of the Hollingsworth average
 src/operators/trisk_closure.cpp 1 setup matrix of the mass flux ratio
+src/operators/trisk_closure.cpp 9 setup what each boundary datum of the wall circulation reads, found by applying the boundary derivative to numbered values
+src/stag/local_copy.hpp 1 setup cell measures and signs read by the tables of the TRiSK operators and closures
 src/operators/data_sites.cpp 2 setup coefficients of the TRiSK closures as natural data and in the transposes
 
 # --- Storage, boundary data, input and output, solvers --------------------------------------------

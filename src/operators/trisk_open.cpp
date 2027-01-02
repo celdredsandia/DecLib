@@ -14,9 +14,7 @@
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
-#include "forms/boundary_writer.hpp"
 #include "operators/data_sites.hpp"
-#include "stag/boundary.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/trisk.hpp"
 
@@ -27,20 +25,6 @@ namespace detail {
 using namespace trisk;
 
 namespace {
-
-// Read access to the ghosted local vector of a form (natural data included).
-class LocalRead {
-public:
-    explicit LocalRead(const Form& f) : v_(f.local_vec()) { DECLIB_PETSC(VecGetArrayRead(v_, &a_)); }
-    ~LocalRead() { VecRestoreArrayRead(v_, &a_); }
-    LocalRead(const LocalRead&) = delete;
-    LocalRead& operator=(const LocalRead&) = delete;
-    Real operator[](int i) const { return PetscRealPart(a_[i]); }
-
-private:
-    Vec v_;
-    const PetscScalar* a_ = nullptr;
-};
 
 void require_type(const Form& f, const SpacePtr& V, const char* who, const char* what)
 {
@@ -159,79 +143,36 @@ public:
     const SpacePtr& s0() const noexcept { return s0_; }
     const std::vector<BoundaryRegion>& open() const noexcept { return open_; }
 
-    void set_open_pv(const Form& F, const Form& q_in, Form& q) const
+    // The nodes (below), made at the first use.
+    const NaryPtr& open_pv() const { return made(open_pv_, [this] { return open_pv_spec(); }); }
+    const NaryPtr& slot_flux() const { return made(slot_flux_, [this] { return slot_flux_spec(); }); }
+    // Of the last gravity and depth.
+    const NaryPtr& radiation(Real gravity, Real depth) const
     {
-        std::vector<Real> vals(edges_.size());
-        {
-            const LocalRead fl(F), il(q_in), ql(q);
-            for (std::size_t k = 0; k < edges_.size(); ++k) {
-                const Edge& w = edges_[k];
-                const Real out = w.outward * (fl[w.ends[0]] + fl[w.ends[1]]);
-                vals[k] = out < 0 ? il[w.datum] : ql[w.cell];
-            }
-        }
-        Vec loc = q.local_vec();
-        PetscScalar* a;
-        DECLIB_PETSC(VecGetArray(loc, &a));
-        for (std::size_t k = 0; k < edges_.size(); ++k) a[edges_[k].datum] = vals[k];
-        DECLIB_PETSC(VecRestoreArray(loc, &a));
-        stag::detail::share_outside(t0_->dm(), loc);
-        FormBoundaryWriter::mark(q);
+        if (radiation_of_ != std::pair(gravity, depth)) radiation_ = nullptr;
+        radiation_of_ = {gravity, depth};
+        return made(radiation_, [&] { return radiation_spec(gravity, depth); });
     }
+
+    void set_open_pv(const Form& F, const Form& q_in, Form& q) const { replace_data(*open_pv(), {&F, &q_in, &q}, q); }
 
     void set_radiation_flux(const Form& B, const Form& q, Real gravity, Real depth, Form& F) const
     {
-        const Real c = std::sqrt(gravity * depth);
-        std::vector<Real> vals(slots_.size());
-        {
-            const LocalRead bl(B), ql(q), fl(F);
-            for (std::size_t k = 0; k < slots_.size(); ++k) {
-                const Slot& s = slots_[k];
-                const Real lam = s.length * c / gravity;
-                vals[k] = s.outward * lam * (bstar(s, bl, ql, fl) - gravity * depth);
-            }
-        }
-        Vec loc = F.local_vec();
-        PetscScalar* a;
-        DECLIB_PETSC(VecGetArray(loc, &a));
-        for (std::size_t k = 0; k < slots_.size(); ++k) a[slots_[k].flux] = vals[k];
-        DECLIB_PETSC(VecRestoreArray(loc, &a));
-        stag::detail::share_outside(t1_->dm(), loc);
-        FormBoundaryWriter::mark(F);
+        replace_data(*radiation(gravity, depth), {&B, &q, &F}, F);
     }
 
+    // Sums over the slots, each the pairing of the slots' data with a form whose data are the other factors.
     Real outward_flux(const Form& F) const
     {
-        Real sum = 0;
-        {
-            const LocalRead fl(F);
-            for (const Slot& s : slots_) sum += s.outward * fl[s.flux];
-        }
-        return allsum(sum);
+        return pairing(made(outward_, [this] { return outward_spec(); }), {}, F);
     }
-
     Real energy_flux(const Form& B, const Form& q, const Form& F) const
     {
-        Real sum = 0;
-        {
-            const LocalRead bl(B), ql(q), fl(F);
-            for (const Slot& s : slots_) sum += s.outward * fl[s.flux] * bstar(s, bl, ql, fl);
-        }
-        return allsum(sum);
+        return pairing(made(bernoulli_, [this] { return bernoulli_spec(); }), {&B, &q, &F}, F);
     }
-
     Real pv_flux(const Form& q, const Form& F) const
     {
-        Real sum = 0;
-        {
-            const LocalRead ql(q), fl(F);
-            for (const Slot& s : slots_) {
-                Real qb = 0;
-                for (const Row& r : s.rows) qb += r.r * ql[r.datum];
-                sum += s.outward * fl[s.flux] * qb;
-            }
-        }
-        return allsum(sum);
+        return pairing(made(pv_, [this] { return pv_spec(); }), {&q}, F);
     }
 
     // ---- graph nodes (data_sites.hpp).
@@ -261,6 +202,45 @@ public:
         return spec;
     }
 
+    // -> the form whose data at the slots give the outward flux.
+    std::shared_ptr<const DataSiteSpec> outward_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskOpenBoundary outward flux";
+        spec->range = t1_;
+        for (const Slot& sl : slots_) spec->sites.push_back({sl.flux, static_cast<Real>(sl.outward), {}});
+        return spec;
+    }
+
+    // (B, q, F) -> the data s_b B*_b at the slots: B*_b = B_v + sum_e s_e (R / D_S) q_e F_e is the work of the slot
+    // column of Q against F in the topological pairing, per unit outward flux.
+    std::shared_ptr<const DataSiteSpec> bernoulli_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskOpenBoundary Bernoulli values";
+        spec->inputs = {s0_, t0_, t1_};
+        spec->range = t1_;
+        spec->reads_data = {false, true, false};
+        for (const Slot& sl : slots_) spec->sites.push_back({sl.flux, 0, {bernoulli_part(sl, sl.outward)}});
+        return spec;
+    }
+
+    // q -> the data at the slots: s_b times the potential vorticity that the slot carries.
+    std::shared_ptr<const DataSiteSpec> pv_spec() const
+    {
+        auto spec = std::make_shared<DataSiteSpec>();
+        spec->name = "TriskOpenBoundary slot PV";
+        spec->inputs = {t0_};
+        spec->range = t1_;
+        spec->reads_data = {true};
+        for (const Slot& sl : slots_) {
+            SitePart part;
+            for (const Row& r : sl.rows) part.terms.push_back(SiteTerm{sl.outward * r.r, SiteRead{0, r.datum}, {}});
+            spec->sites.push_back({sl.flux, 0, {std::move(part)}});
+        }
+        return spec;
+    }
+
     // (B, q, F) -> F with the radiation slot fluxes lambda_b (B*_b - g H).
     std::shared_ptr<const DataSiteSpec> radiation_spec(Real gravity, Real depth) const
     {
@@ -277,11 +257,7 @@ public:
             site.index = sl.flux;
             const Real f = sl.outward * sl.length * c / gravity;
             site.constant = -f * gravity * depth;
-            SitePart part;
-            part.terms.push_back(SiteTerm{f, SiteRead{0, sl.vertex}, {}});
-            for (const Row& r : sl.rows)
-                part.terms.push_back(SiteTerm{f * r.sign * r.r / r.inc, SiteRead{1, r.datum}, SiteRead{2, r.flux}});
-            site.parts.push_back(std::move(part));
+            site.parts.push_back(bernoulli_part(sl, f));
             spec->sites.push_back(std::move(site));
         }
         return spec;
@@ -346,21 +322,28 @@ private:
         return Cell{3u, e.i == 0 ? -1 : g.N(0), e.j};
     }
 
-    // B*_b = B_v + sum_e s_e (R / D_S) q_e F_e: the work of the slot column
-    // of Q against F in the topological pairing, per unit outward flux.
-    static Real bstar(const Slot& s, const LocalRead& bl, const LocalRead& ql, const LocalRead& fl)
+    // f B*_b in the inputs (B, q, F).
+    static SitePart bernoulli_part(const Slot& sl, Real f)
     {
-        Real x = bl[s.vertex];
-        for (const Row& r : s.rows) x += r.sign * r.r / r.inc * ql[r.datum] * fl[r.flux];
-        return x;
+        SitePart part;
+        part.terms.push_back(SiteTerm{f, SiteRead{0, sl.vertex}, {}});
+        for (const Row& r : sl.rows)
+            part.terms.push_back(SiteTerm{f * r.sign * r.r / r.inc, SiteRead{1, r.datum}, SiteRead{2, r.flux}});
+        return part;
     }
 
-    Real allsum(Real v) const
+    template <class Spec>
+    static const NaryPtr& made(NaryPtr& node, const Spec& spec)
     {
-        Real out = 0;
-        DECLIB_PETSC(MPI_Allreduce(&v, &out, 1, MPIU_REAL, MPI_SUM,
-                                   PetscObjectComm(reinterpret_cast<PetscObject>(t1_->dm()))));
-        return out;
+        if (!node) node = data_site_node(spec());
+        return node;
+    }
+
+    static Real pairing(const NaryPtr& node, const std::vector<const Form*>& x, const Form& F)
+    {
+        Form w = node->range()->zeros();
+        node->apply(x, w);
+        return PetscRealPart(w.data_dot(F));
     }
 
     SpacePtr t1_, s1_, t0_, s0_;
@@ -368,6 +351,8 @@ private:
     OpenFaces faces_;
     std::vector<Slot> slots_;
     std::vector<Edge> edges_;
+    mutable NaryPtr open_pv_, slot_flux_, radiation_, outward_, bernoulli_, pv_;
+    mutable std::pair<Real, Real> radiation_of_{0, 0};
 };
 
 } // namespace detail
@@ -412,16 +397,16 @@ void TriskOpenBoundary::set_radiation_flux(const Form& B, const Form& q, Real gr
     core_->set_radiation_flux(B, q, gravity, depth, F);
 }
 
-NaryPtr TriskOpenBoundary::open_pv_node() const { return detail::data_site_node(core_->open_pv_spec()); }
+NaryPtr TriskOpenBoundary::open_pv_node() const { return core_->open_pv(); }
 
 NaryPtr TriskOpenBoundary::radiation_flux_node(Real gravity, Real depth) const
 {
     if (!(gravity > 0) || !(depth > 0))
         throw TypeError("TriskOpenBoundary::radiation_flux_node: needs a positive gravity and external depth");
-    return detail::data_site_node(core_->radiation_spec(gravity, depth));
+    return core_->radiation(gravity, depth);
 }
 
-NaryPtr TriskOpenBoundary::slot_flux_node() const { return detail::data_site_node(core_->slot_flux_spec()); }
+NaryPtr TriskOpenBoundary::slot_flux_node() const { return core_->slot_flux(); }
 
 Real TriskOpenBoundary::outward_flux(const Form& F) const
 {
