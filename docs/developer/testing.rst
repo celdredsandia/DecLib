@@ -1480,6 +1480,12 @@ cores, so entries running side by side would share them.
    number where one substep fails, uniform ratios; a long step of substeps, a random high-order
    flux and a source in one graph; refusals. ``Contract.SharedBudgetNode`` holds the contract of the Jacobians,
    ``Kernels.SharedBudgetsRunGeneratedKernels`` the generated kernels, tangents and adjoints.
+``test_rate_limiter.cpp``
+   ``LimitedRate`` and ``LieOptions::rate_limiter`` for 0-forms in 1D-3D on both complexes, periodic and with walls: any rate
+   against the clip to the range of the neighbours written out, with and without bounds of all values; the stages of WENO5
+   and centered transport at 0.99 and 3 times the full Courant number; data beyond walls count where the flow enters and not where
+   it leaves; upwind rates and resolved waves are not clipped; mapped grids; references that move whole and deviations that keep their range; the contract of the
+   Jacobians, central differences, the derivative in the vector field, all inputs of the graph; refusals.
 ``test_lie_flux_limiter.cpp``
    ``LieOptions::flux_limiter`` in 1D-3D with both mappings: steps at 0.95 of the
    full Courant number of random flows that compress stay in the range for WENO5, a

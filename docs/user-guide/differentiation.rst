@@ -131,6 +131,9 @@ operators:
 - **The limited flux** (:cpp:class:`declib::LimitedFlux`): in the density, both
   fluxes, the time step (a number of a ``GlobalSpace``) and the carrier with its flux,
   through the bounds and the factors, and as ``LieOptions::flux_limiter`` in the density; ``Linearization::Approximate`` holds the factors fixed.
+- **The limited rate of a 0-form** (:cpp:class:`declib::LimitedRate`): in the 0-form, its rate, the time step, the values that
+  enter through walls and the reference state, and as ``LieOptions::rate_limiter`` in the 0-form and its exterior
+  values; ``Linearization::Approximate`` holds the factors fixed.
 - **Bounds in cells cut by walls** (:cpp:class:`declib::WallFlux`,
   :cpp:class:`declib::RatioLimitedFlux`, and ``LimitedFlux`` with ``WallFluxes``): in every
   input, the exterior values of the velocity, the density and the carrier included; a

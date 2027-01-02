@@ -1,9 +1,10 @@
-"""Face values, neighbour extrema and the flux limiter from Python."""
+"""Face values, neighbour extrema, and the limiters of fluxes and of the rates of 0-forms from Python."""
 
 import numpy as np
 import pytest
 
 import declib as dl
+from parallel import gather
 
 
 def manifold(periodic=False, mapping=None, stencil_width=3):
@@ -303,6 +304,70 @@ def test_the_lie_derivative_with_a_flux_limiter():
         dl.LieDerivative(X, V, weno, time_step=step)
     with pytest.raises(TypeError, match="prelimiter|pass"):
         dl.LimitedFlux(V, passes=0)
+
+
+def star_range(f):
+    """The smallest and the largest value of a 0-form on a periodic 2D grid over every point and its four neighbours."""
+    q = gather(f)
+    n = round(q.size**0.5)
+    q = q.reshape(n, n)
+    around = [q] + [np.roll(q, k, a) for k in (-1, 1) for a in (0, 1)]
+    return np.minimum.reduce(around).ravel(), np.maximum.reduce(around).ravel()
+
+
+def test_a_limited_rate_keeps_the_range_of_a_0_form():
+    V = manifold(periodic=True, stencil_width=4).space(0, dl.Orientation.STRAIGHT)
+    f, rate = random(V, 31), random(V, 32, -40, 40)
+    dt, limited = 0.1, dl.LimitedRate(V)
+    R = limited(f, rate, dt)
+    if f.vec.comm.size == 1:  # the order of the values is that of the grid
+        lo, hi = star_range(f)
+        want = np.clip(gather(rate), (gather(f) - hi) / dt, (gather(f) - lo) / dt)
+        assert np.allclose(gather(R), want, rtol=0, atol=1e-12)
+    assert minus(R, rate).norm("max") > 1
+    bounded = dl.LimitedRate(V, bounds=dl.RatioBounds.GLOBAL, lower=-0.5)
+    assert minus(f, bounded(f, rate, dt) * dt).vec.min()[1] >= min(-0.5, f.vec.min()[1]) - 1e-13
+    # In a graph: the same values, and derivatives in the 0-form, the rate and the step.
+    a, r, t = dl.Expr.argument(V, "f"), dl.Expr.argument(V, "rate"), dl.Expr.argument(limited.steps, "dt")
+    G = dl.ComposedOperator(limited(a, r, t), [a, r, t])
+    theta = dl.ComposedOperator(limited.factors(a, r, t), [a, r, t])
+    step = limited.steps.form([dt])
+    assert minus(G(f, rate, step), R).norm("max") < 1e-13 * R.norm("max")
+    assert -1e-15 <= theta(f, rate, step).vec.min()[1] and theta(f, rate, step).vec.max()[1] <= 1
+    with pytest.raises(TypeError, match="both or none"):
+        limited(a, r, t, entering=(a, None))
+    with pytest.raises(TypeError, match="its rate"):
+        limited(a, r, t, reference=a)
+    with pytest.raises(TypeError, match="expressions"):
+        limited(f, rate, dt, reference=f)
+    with pytest.raises(TypeError, match="0-forms"):
+        dl.LimitedRate(V.manifold.space(1, dl.Orientation.STRAIGHT))
+
+
+@pytest.mark.parametrize("bounds", [dl.RatioBounds.LOCAL, dl.RatioBounds.SMOOTH_EXTREMA])
+def test_the_lie_derivative_with_a_rate_limiter(bounds):
+    V = manifold(periodic=True, stencil_width=4).space(0, dl.Orientation.STRAIGHT)
+    X = random(V.manifold.space(1, dl.Orientation.TWISTED), 33, -1, 1)
+    f, weno = random(V, 34), dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    limiter, dt = dl.LimitedRate(V, bounds=bounds), 0.01
+    L, free = dl.LieDerivative(X, V, weno, rate_limiter=limiter, time_step=dt), dl.LieDerivative(X, V, weno)
+    R = free(f)
+    assert L.rate_limiter is limiter
+    assert minus(L(f), limiter(f, R, dt)).norm("max") < 1e-12 * R.norm("max")
+    assert minus(L(f), R).norm("max") > 1e-3 * R.norm("max")
+    L.time_step.fill(0.1 * dt)  # held by reference: a smaller step leaves more room
+    assert minus(L(f), limiter(f, R, 0.1 * dt)).norm("max") < 1e-12 * R.norm("max")
+    assert minus(L(f), limiter(f, R, dt)).norm("max") > 1e-3 * R.norm("max")
+    L.time_step.fill(dt)
+    assert not L.has_exact_jacobian and L.differentiability() is dl.DerivativeQuality.PIECEWISE
+    v, h = random(V, 35), 1e-7
+    a, b = f.copy(), f.copy()
+    a.axpy(h, v)
+    b.axpy(-h, v)
+    Jv = L.piecewise_jacobian(f)(v)
+    assert minus(minus(L(a), L(b)) * (0.5 / h), Jv).norm("max") < 1e-5 * Jv.norm("max")
+    with pytest.raises(TypeError, match="time_step"):
+        dl.LieDerivative(X, V, weno, rate_limiter=limiter)
 
 
 def test_cells_cut_by_open_walls_keep_their_range():

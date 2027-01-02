@@ -4176,8 +4176,14 @@ class LieDerivative(NonlinearOperator):
         of the limiter up to the full upwind Courant number, for any scheme. Twisted scalar :math:`n`-forms and
         ``X`` a flux; not with a ``carrier`` or ``volume``. With a ``reference`` the bounds are those of the
         deviation from it.
+    rate_limiter : ~declib.limiters.LimitedRate, optional
+        For 0-forms, limit the whole of :math:`L_X f` at each point inside a time step
+        (:cpp:member:`declib::LieOptions::rate_limiter`): an Euler step of the size ``time_step``, and every SSP
+        Runge-Kutta method made of such steps, keeps the values in the range around each point, for any scheme and any
+        step. Values that enter through a wall count there. With a ``reference`` the local bounds are those of the
+        deviation from it.
     time_step : float or Form, optional
-        The step for ``flux_limiter``, a number or a form of its ``steps``, held by reference: the attribute
+        The step for ``flux_limiter`` or ``rate_limiter``, a number or a form of its ``steps``, held by reference: the attribute
         ``time_step`` is that form, and ``time_step.fill(dt)`` changes the step.
     moving_volume : bool
         With ``flux_limiter``, bound the density relative to the volume that ``X`` moves, so that a flow that
@@ -4193,14 +4199,17 @@ class LieDerivative(NonlinearOperator):
                  reference: Form | None = None, reference_carrier: Form | None = None,
                  reference_face_values: Form | None = None, reference_face_order: int = 2,
                  reference_single_pass: bool = True, volume: bool = False, flux_limiter=None,
-                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2):
+                 time_step: float | Form | None = None, moving_volume: bool = True, gradient_order: int = 2,
+                 rate_limiter=None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self.flux_limiter = flux_limiter
-        if flux_limiter is not None and time_step is not None and not isinstance(time_step, Form):
-            time_step = flux_limiter.steps.form([time_step])
+        self.rate_limiter = rate_limiter
+        limiter = flux_limiter if flux_limiter is not None else rate_limiter
+        if limiter is not None and time_step is not None and not isinstance(time_step, Form):
+            time_step = limiter.steps.form([time_step])
         self.time_step = time_step
         self._carrier = carrier
         self.volume = bool(volume)
@@ -4217,7 +4226,7 @@ class LieDerivative(NonlinearOperator):
                                          else None, reference_face_order, reference_single_pass, bool(volume),
                                          flux_limiter._impl if flux_limiter is not None else None,
                                          time_step._impl if time_step is not None else None, bool(moving_volume),
-                                         gradient_order)
+                                         gradient_order, rate_limiter._impl if rate_limiter is not None else None)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

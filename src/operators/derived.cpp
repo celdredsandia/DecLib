@@ -14,6 +14,7 @@
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/flux_limiter.hpp"
+#include "declib/operators/rate_limiter.hpp"
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/stencil.hpp"
@@ -1382,6 +1383,49 @@ private:
     mutable Form da_;
 };
 
+// The velocity u^b = i_X dx^b at the points of the 0-forms V along each bounded axis b, with the extrusion's interpolation; x^b is
+// the coordinate of the reference grid on a mapped one.
+std::pair<std::vector<int>, std::vector<Expr>> velocities_across_walls(const Expr& x, const SpacePtr& V, int velocity_order)
+{
+    const DiscreteManifold& M = V->manifold();
+    const Geometry* mapped = stag::reference_geometry(M.geometry());
+    const auto grids = mapped ? stag::reference_axis_grids(M.geometry()) : stag::axis_grids(M.geometry());
+    const Geometry& flat = mapped ? *mapped : M.geometry();
+    const SpacePtr E = derivative(V)->range();
+    ExtrusionOptions o;
+    o.reconstruction = Reconstruction::Upwind;
+    o.velocity_order = velocity_order;
+    const auto ik = InteriorProduct::create(x.space(), E, ExtrusionScheme::create(o));
+    std::pair<std::vector<int>, std::vector<Expr>> out;
+    for (int b = 0; b < M.dimension(); ++b) {
+        if ((*grids)[static_cast<std::size_t>(b)].periodic) continue;
+        out.first.push_back(b);
+        const FormFunction dx = [b](std::span<const Real>, std::span<Scalar> v) {
+            std::fill(v.begin(), v.end(), Scalar(0));
+            v[static_cast<std::size_t>(b)] = 1;
+        };
+        auto unit = std::make_shared<Form>(E->zeros());
+        flat.de_rham(dx, *unit);
+        flat.de_rham_exterior(dx, *unit, unit->exterior_vec_mut());
+        out.second.push_back((*ik)(x, Expr::parameter(std::shared_ptr<const Form>(std::move(unit)), "dx" + std::to_string(b))));
+    }
+    return out;
+}
+
+// The velocity out of the domain at the wall of axis b on the low or high side: from u^b (input `input`) at the two dual vertices
+// nearest to it, the first at the offset `nearest` along b, extrapolated to the wall as for the trace of a 0-form.
+StencilValue velocity_out(Stencil& s, int input, int b, const stag::AxisGrid& G, bool low, int nearest)
+{
+    const unsigned cell = (1u << s.dimension()) - 1u;
+    const Scalar out = low ? -1 : 1;
+    const int first = low ? 0 : G.N - 1, in = low ? 1 : -1;
+    const Real at[2] = {G.centre(first), G.centre(first + in)}, wall = low ? G.origin : G.origin + G.length;
+    Real w[2] = {1, 0};
+    stag::detail::moment_weights(2, at, at, wall, wall, 0, w);
+    return w[0] * (out * s.read(input, cell, detail::Cells::along(b, nearest))) +
+           w[1] * (out * s.read(input, cell, detail::Cells::along(b, nearest + in)));
+}
+
 // The derivative da of a 0-form f on dual vertices, with the edges cut by outflow walls limited where they are upwind.
 // Between an outflow wall and the first vertex inside the velocity may change sign. The edge between them, whose value on
 // the wall is extrapolated from inside, is then the upwind edge of that vertex, and with a face bound the vertex moves
@@ -1397,25 +1441,9 @@ Expr limited_outflow_traces(const Expr& x, const Expr& f, const Expr& da, int ve
     const auto grids = mapped ? stag::reference_axis_grids(M.geometry()) : stag::axis_grids(M.geometry());
     const Geometry& flat = mapped ? *mapped : M.geometry();
     const SpacePtr V = f.space(), E = da.space();
-    ExtrusionOptions o;
-    o.reconstruction = Reconstruction::Upwind;
-    o.velocity_order = velocity_order;
-    const auto ik = InteriorProduct::create(x.space(), E, ExtrusionScheme::create(o));
-    std::vector<int> axes;
+    const auto [axes, velocities] = velocities_across_walls(x, V, velocity_order);
     std::vector<Expr> inputs{da, f};
-    for (int b = 0; b < n; ++b) {
-        if ((*grids)[static_cast<std::size_t>(b)].periodic) continue;
-        axes.push_back(b);
-        // u^b = i_X dx^b, with the scheme's interpolation; x^b is the coordinate of the reference grid on a mapped one.
-        const FormFunction dx = [b](std::span<const Real>, std::span<Scalar> v) {
-            std::fill(v.begin(), v.end(), Scalar(0));
-            v[static_cast<std::size_t>(b)] = 1;
-        };
-        auto unit = std::make_shared<Form>(E->zeros());
-        flat.de_rham(dx, *unit);
-        flat.de_rham_exterior(dx, *unit, unit->exterior_vec_mut());
-        inputs.push_back((*ik)(x, Expr::parameter(std::shared_ptr<const Form>(std::move(unit)), "dx" + std::to_string(b))));
-    }
+    inputs.insert(inputs.end(), velocities.begin(), velocities.end());
     // The edges' lengths with the sign of their orientation.
     auto lengths = std::make_shared<Form>(E->zeros());
     flat.de_rham([](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); }, *lengths);
@@ -1428,15 +1456,10 @@ Expr limited_outflow_traces(const Expr& x, const Expr& f, const Expr& da, int ve
             const unsigned edge = cell ^ (1u << b);
             const auto side = [&](bool low) {
                 const auto vertex = [&](int q) { return detail::Cells::along(b, low ? q : -1 - q); };
-                // The velocity out of the domain at the wall, extrapolated from the two nearest vertices as for the trace.
-                const int first = low ? 0 : G.N - 1, in = low ? 1 : -1;
-                const Real at[2] = {G.centre(first), G.centre(first + in)}, wall = low ? G.origin : G.origin + G.length;
-                Real w[2] = {1, 0};
-                stag::detail::moment_weights(2, at, at, wall, wall, 0, w);
                 const Scalar out = low ? -1 : 1;
                 const int velocity = 2 + static_cast<int>(k);
                 const StencilValue u0 = out * s.read(velocity, cell, vertex(0));
-                const StencilValue leaves = w[0] * u0 + w[1] * (out * s.read(velocity, cell, vertex(1)));
+                const StencilValue leaves = velocity_out(s, velocity, b, G, low, low ? 0 : -1);
                 // The jump along +b over the edge; with uniform dual cells its part inside is an edge of its own.
                 const StencilValue sign = sm::select(s.coefficient(0, edge), s.constant(1), s.constant(-1));
                 StencilValue jump = s.read(0, edge);
@@ -1455,6 +1478,46 @@ Expr limited_outflow_traces(const Expr& x, const Expr& f, const Expr& da, int ve
     std::vector<SpacePtr> spaces{E};
     spaces.insert(spaces.end(), inputs.size() - 1, V);
     return (*StencilOperator::create(spaces, E, statements, "limited outflow traces", {lengths}))(inputs);
+}
+
+// The smallest and the largest exterior value of the 0-form f beside each point that the flow along x brings in through a wall, f
+// itself where there is none: RateSurroundings::least_entering and most_entering.
+std::pair<Expr, Expr> entering_range(const Expr& x, const Expr& f, int velocity_order)
+{
+    const SpacePtr V = f.space();
+    const Geometry& geometry = V->manifold().geometry();
+    const auto grids = stag::reference_geometry(geometry) ? stag::reference_axis_grids(geometry) : stag::axis_grids(geometry);
+    const auto [axes, velocities] = velocities_across_walls(x, V, velocity_order);
+    const bool dual = V->cells().complex == Complex::Dual;
+    const unsigned points = dual ? (1u << V->manifold().dimension()) - 1u : 0u;
+    std::vector<Expr> inputs{f};
+    inputs.insert(inputs.end(), velocities.begin(), velocities.end());
+    const auto side = [&](bool least) {
+        const auto statements = [=, axes = axes](Stencil& s) {
+            namespace sm = stencil_math;
+            const StencilValue own = s.read(0, points), one = s.constant(1);
+            StencilValue bound = own;
+            for (std::size_t k = 0; k < axes.size(); ++k) {
+                const int b = axes[k], velocity = 1 + static_cast<int>(k);
+                const stag::AxisGrid& G = (*grids)[static_cast<std::size_t>(b)];
+                for (bool low : {true, false}) {
+                    std::vector<Scalar> at(static_cast<std::size_t>(G.N) + 1, 0);
+                    at[static_cast<std::size_t>(low ? 0 : dual ? G.N - 1 : G.N)] = 1;
+                    const StencilValue away = 0.5 - s.table(b, at); // >= 0 but beside this wall
+                    StencilValue leaves = (low ? -1.0 : 1.0) * s.read(velocity, points);
+                    // On dual vertices the value at the wall itself is the data's where the flow enters there.
+                    if (dual) leaves = sm::max(leaves, velocity_out(s, velocity, b, G, low, 0));
+                    const StencilValue closed = sm::select(away, one, sm::select(0.5 - s.has_exterior(0), one, sm::select(leaves, one, -one)));
+                    const StencilValue v = sm::select(closed, own, s.exterior(0, points, detail::Cells::along(b, low ? -1 : 1)));
+                    bound = least ? sm::min(bound, v) : sm::max(bound, v);
+                }
+            }
+            s.assign(points, bound);
+        };
+        return (*StencilOperator::create(std::vector<SpacePtr>(inputs.size(), V), V, statements,
+                                         least ? "smallest entering value" : "largest entering value"))(inputs);
+    };
+    return {side(true), side(false)};
 }
 
 // The signs of the topological pairing of @p space, as a form of it.
@@ -1830,23 +1893,25 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
         ReferenceState dref_state{dref_.get(), options_.reference.face};
         dref_state.face_order = options_.reference.face_order;
         const auto ik1 = InteriorProduct::create_for_derivative(U.space_ptr(), d->range(), scheme_, dref_state);
-        Expr t;
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
         const bool bounded_values = k == 0 && e && (e->options().bound == FaceBound::Monotone ||
                                                     e->options().bound == FaceBound::SmoothExtrema);
-        if (cut && bounded_values) {
-            const Expr da = (*std::make_shared<const DualDerivative>(U, ik1->kernel(), d))(alpha);
-            // The sum keeps the exterior values of da: i_X reads the cut cells next to inflow walls by them.
-            t = rule((*ik1)(x, detail::combination_with_data(
-                                   {1, 1}, {da, limited_outflow_traces(x, alpha, da, e->options().velocity_order)})));
-        } else if (cut)
-            t = rule((*std::make_shared<const BoundedInteriorDerivative>(
-                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha));
-        else if (has_wall_cells(*space_) && !ik1->statements())
-            t = rule((*std::make_shared<const BoundedInteriorDerivative>(
-                U, ik1, std::make_shared<const WallDerivative>(d)))(alpha));
-        else
-            t = rule((*ik1)(x, DerivativeNode(d)(alpha)));
+        const auto rate = [&](const Expr& a) -> Expr {
+            if (cut && bounded_values) {
+                const Expr da = (*std::make_shared<const DualDerivative>(U, ik1->kernel(), d))(a);
+                // The sum keeps the exterior values of da: i_X reads the cut cells next to inflow walls by them.
+                return rule((*ik1)(x, detail::combination_with_data(
+                                       {1, 1}, {da, limited_outflow_traces(x, a, da, e->options().velocity_order)})));
+            }
+            if (cut)
+                return rule((*std::make_shared<const BoundedInteriorDerivative>(
+                    U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(a));
+            if (has_wall_cells(*space_) && !ik1->statements())
+                return rule((*std::make_shared<const BoundedInteriorDerivative>(
+                    U, ik1, std::make_shared<const WallDerivative>(d)))(a));
+            return rule((*ik1)(x, DerivativeNode(d)(a)));
+        };
+        const Expr t = options_.rate_limiter ? limited_rate(x, alpha, rate) : rate(alpha);
         L = L ? L + t : t;
         needs_derivative_ = true;
     }
@@ -1855,6 +1920,22 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative", options_.gradient_order))
         L = L + (*fiber)(alpha);
     G_ = ComposedOperator::create(L, {alpha}, name());
+}
+
+Expr LieDerivative::limited_rate(const Expr& x, const Expr& alpha, const std::function<Expr(const Expr&)>& rate) const
+{
+    RateSurroundings around;
+    Expr values = alpha;
+    if (options_.reference.form) {
+        around.reference = Expr::parameter(*options_.reference.form, "reference");
+        around.reference_rate = rate(around.reference);
+        values = detail::combination_with_data({1, -1}, {alpha, around.reference}); // the deviation, and what enters of it
+    }
+    if (has_open_axis(*space_)) {
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        std::tie(around.least_entering, around.most_entering) = entering_range(x, values, e ? e->options().velocity_order : 2);
+    }
+    return (*options_.rate_limiter)(alpha, rate(alpha), component(Expr::parameter(*options_.time_step, "dt"), 0), around);
 }
 
 Expr LieDerivative::limited_flux(const Expr& x, const Expr& alpha, const Expr& high) const
@@ -2003,8 +2084,16 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
             throw TypeError("LieDerivative: an advected density hosted on the dual complex of a grid with a "
                             "non-periodic axis (cut cells) is not supported");
     }
-    if (options.time_step && !options.flux_limiter)
-        throw TypeError("LieDerivative: a time step (LieOptions::time_step) is for LieOptions::flux_limiter only");
+    if (options.time_step && !options.flux_limiter && !options.rate_limiter)
+        throw TypeError("LieDerivative: a time step (LieOptions::time_step) is for LieOptions::flux_limiter and "
+                        "LieOptions::rate_limiter only");
+    if (const LimitedRate* limiter = options.rate_limiter.get()) {
+        if (&limiter->functions()->manifold() != &space->manifold() || !limiter->functions()->same_type_as(*space))
+            throw TypeError("LieDerivative: a rate limiter acts on the scalar 0-forms it was created for, not " +
+                            to_string(space->type()));
+        if (!options.time_step || !options.time_step->space().same_type_as(*limiter->steps()))
+            throw TypeError("LieDerivative: a rate limiter needs LieOptions::time_step, a number of LimitedRate::steps()");
+    }
     if (const LimitedFlux* limiter = options.flux_limiter.get()) {
         const FormType& t = space->type();
         if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar ||
@@ -2211,9 +2300,9 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative r
 {
     check(alpha);
     if (const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-        rule == SwitchDerivative::Held && options_.flux_limiter && e && e->options().upwind_switch != UpwindSwitch::Sign)
+        rule == SwitchDerivative::Held && (options_.flux_limiter || options_.rate_limiter) && e && e->options().upwind_switch != UpwindSwitch::Sign)
         throw TypeError("LieDerivative::vector_field_jacobian: SwitchDerivative::Held does not combine a smooth upwind "
-                        "switch with a flux limiter");
+                        "switch with a limiter inside a time step");
     if (options_.density || options_.advected_density)
         throw TypeError("LieDerivative::vector_field_jacobian: not defined with a density (the vector field is then a "
                         "mass flux divided by the face density)");
@@ -2230,6 +2319,16 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha, SwitchDerivative r
         const Expr x = Expr::argument(X_->space_ptr(), "X"), a = Expr::parameter(alpha, "alpha");
         const auto ik = InteriorProduct::create(X_->space_ptr(), space_, scheme_, options_.reference);
         const Expr L = (*derivative(ik->range()))(limited_flux(x, a, (*ik)(x, a)));
+        return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
+    }
+    if (options_.rate_limiter) {
+        const Expr x = Expr::argument(X_->space_ptr(), "X");
+        const OpPtr d = derivative(space_);
+        ReferenceState dref_state{dref_.get(), options_.reference.face};
+        dref_state.face_order = options_.reference.face_order;
+        const auto ik = InteriorProduct::create_for_derivative(X_->space_ptr(), d->range(), scheme_, dref_state);
+        const Expr L = limited_rate(x, Expr::parameter(alpha, "alpha"),
+                                    [&](const Expr& a) { return (*ik)(x, DerivativeNode(d)(a)); });
         return ComposedOperator::create(L, {x}, name() + " in X")->jacobian(*X_, Linearization::Approximate);
     }
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.gradient_order,
@@ -2249,7 +2348,7 @@ std::string LieDerivative::name() const
         s += ", rho_bar order " + std::to_string(options_.density_order);
     if (options_.mixing_ratio.carrier) s += ", mixing ratio";
     if (options_.mixing_ratio.volume_form) s += ", volume carrier";
-    if (options_.flux_limiter) s += ", limited in dt";
+    if (options_.flux_limiter || options_.rate_limiter) s += ", limited in dt";
     if (options_.reference.form) s += options_.reference.carrier ? ", ratio reference" : ", reference";
     return s + ")";
 }

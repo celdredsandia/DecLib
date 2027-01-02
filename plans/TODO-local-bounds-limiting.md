@@ -1010,3 +1010,18 @@ Chris, 2027-01-01: "Let's do all of them!" (the items of this plan in
      rest over every extremum of the bottom. `RatioBounds::SmoothExtrema`
      keeps it where the grid resolves the extremum, with `ratio_relaxation`
      1: centered faces need the whole curvature, the default gives half.
+3. **All neighbours of a 0-form.** `LimitedRate` (`LieOptions::rate_limiter`)
+   clips the whole of `i_X df` at a point to what the range of all its
+   neighbours allows in a step. Notes:
+   - a limiter without the time step, `|R| <= kappa sum_b |u^b| / h_b` times
+     the room in the range, was measured first: L1 0.293 on the rotation
+     against 0.283 with the step (0.358 with `Monotone`, 0.310 with
+     `SmoothExtrema`, 0.264 without a bound). It reads the velocity, holds up
+     to `1 / kappa` of the step, and gains less, so it was not built;
+   - a 0-form has no fluxes, so one factor per point is the exact clip: no
+     low-order rate, and the bounds hold for every step;
+   - exterior values count where the flow enters. Their place is found from
+     the velocity, as in the limited outflow traces of `Monotone`;
+   - with a reference state the bounds of all values need a second clip of
+     the whole rate, after that of the deviation: the reference's own step
+     can leave them.

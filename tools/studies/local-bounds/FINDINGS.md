@@ -275,9 +275,53 @@ vertex inside, the edge cut by an outflow wall is an upwind edge, and its
 value on the wall is extrapolated from inside: the result can leave the range
 there, as it does for the plain upwind scheme.
 
-**Recommendation.** `SmoothExtrema` for a 0-form with smooth extrema and
+**Recommendation** (without a time step). `SmoothExtrema` for a 0-form with smooth extrema and
 fronts; `Monotone` where the strict local minimum and maximum principle must
 hold in every step.
+
+### 3.3 The whole rate with the time step
+
+`LieOptions::rate_limiter` (`LimitedRate`; token `fct`, as for the densities)
+clips the whole of `L_X f` at a vertex to what the range `[m, M]` of all its
+neighbours allows in a step: `-(M - f) / dt <= L_X f <= (f - m) / dt`. `star`
+(the default) and `cube` are the neighbourhoods, `smooth` widens the range by
+the steady curvature of `f` with `r = 0.5`. The runs are those of 3.2
+(`zero-rate-*.txt`):
+
+| | Rotation L1 | min | max | excursion | Deformation L1 | min | max | excursion |
+|---|---|---|---|---|---|---|---|---|
+| no bound | 0.2644 | -8.1e-3 | 1.004 | 1.4e-2 | 0.2838 | -7.3e-3 | 1.008 | 4.6e-2 |
+| `Local`, `Star` | 0.2829 | 0 | 0.978 | 3e-18 | 0.3122 | 0 | 0.984 | 3e-18 |
+| `Local`, `Block` | 0.2742 | 0 | 0.985 | 1.0e-2 | 0.3028 | 0 | 0.989 | 2.6e-2 |
+| `SmoothExtrema`, `Star` | 0.2715 | -2.9e-4 | 0.986 | 1.3e-2 | 0.2944 | -3e-6 | 0.991 | 2.7e-2 |
+| `SmoothExtrema`, `Block` | 0.2689 | -7.9e-4 | 0.993 | 1.3e-2 | 0.2911 | -1.1e-3 | 0.996 | 2.8e-2 |
+| `FaceBound::Monotone` | 0.3580 | 0 | 0.951 | 1e-18 | 0.3758 | 0 | 0.953 | 3e-18 |
+| `FaceBound::SmoothExtrema` | 0.3096 | 0 | 0.962 | 1.2e-2 | 0.3351 | 0 | 0.957 | 2.6e-2 |
+
+- The strict bound over the star costs 7 and 10% of the L1 error, where
+  `Monotone` costs 35 and 32%. It is more accurate than
+  `FaceBound::SmoothExtrema`, which is no strict bound. (The excursion of
+  `Block` is measured against the star.)
+- The gain is that of the axes together: in 1D the star is the two neighbours
+  and the strict bound has 0.0500 on the Jiang-Shu combination after one period
+  (`Monotone`: 0.0509). `SmoothExtrema` has 0.0369 after one and 0.0693 after
+  ten (0.0374 and 0.0765).
+- At 0.95 of the full Courant number of the fastest vertex the errors of the
+  rotation are 0.289 (`Star`), 0.279 (`Block`) and 0.276 (`SmoothExtrema`):
+  the step may be as long as the low-order scheme allows.
+- On smooth data `SmoothExtrema` has the errors of the unlimited scheme to all
+  printed digits, and `Local` the orders of a strict bound, 2.4 in L1 and 1.6 in
+  the maximum norm in 1D; in 2D, where a clipped region is small, 3.2 in L1.
+- The widened bounds may pass 0 and 1 where a jump meets a resolved extremum
+  along the other axis; `lower` and `upper` stop that.
+
+A variant without the time step, with the bounds `kappa sum_b |u^b| / h_b`
+times `M - f` and `f - m`, was measured in a NumPy copy of these runs: 0.293
+and 0.320 with the strict star. It needs the velocity and a step below
+`1 / kappa` of the full one, so the library has the variant with the step only.
+
+**Recommendation.** `LieOptions::rate_limiter` in explicit SSP methods, and the
+face bounds where there is no step.
 
 ## 4. The flux limiter with the time step
 

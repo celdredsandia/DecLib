@@ -1,0 +1,5 @@
+# Jiang-Shu combination, N = 200, 10 period(s), CFL 0.400 (5000 SSP-RK3 steps)
+recon            L1         Linf       overshoot  undershoot TV-incr   
+weno5/zero/fct   9.917e-02  7.522e-01  -4.821e-02 -1.512e-10 -2.968e+00
+weno5/zero/fct/cube 9.917e-02  7.522e-01  -4.821e-02 -1.512e-10 -2.968e+00
+weno5/zero/fct/smooth 6.931e-02  5.548e-01  9.357e-03  -1.086e-10 -1.301e+00
